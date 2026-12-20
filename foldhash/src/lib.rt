@@ -1,0 +1,17 @@
+// Copyright 2026 The foldhash-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The hash foldhash, with the interface of the Rust crate `foldhash`.
+//!
+//! It is quick, and it isn't cryptographic. The seeds here are values that the caller gives, so whoever knows them can
+//! make keys collide. Nothing here is a claim about how well the hash spreads its keys.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod bytes;
+pub mod fast;
+pub mod quality;
+mod seed;
+
+pub use seed::SharedSeed;

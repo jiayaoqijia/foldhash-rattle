@@ -1,0 +1,12 @@
+{
+  "name": "foldhash-rattle",
+  "version": "0.1.0",
+  "description": "Use foldhash-rattle, foldhash, a fast hash for hash maps (the crate foldhash 0.2.0) with proofs, for Rattle.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/foldhash-rattle",
+  "repository": "https://github.com/jiayaoqijia/foldhash-rattle"
+}

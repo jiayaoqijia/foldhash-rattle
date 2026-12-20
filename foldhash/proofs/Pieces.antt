@@ -1,0 +1,358 @@
+-- Copyright 2026 The foldhash-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Steps on plain variables, which the answers in `Lib.antt` cite.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.foldhash.specs use
+    Hasher, absorb, add, close, closing, ends, finish, fold, forced_ones, hash_long, hash_short, lane, mix, narrow,
+    narrow_blocks, rest, rotate, seed, shared_seed, seeds_from, stir, wide, wide_blocks, word, write, write_bits,
+    write_wide
+from native.Bits use bit_and-two-pow-sub-one, mul-two-pow-bit_or
+from native.Bool use leb, ltb
+from native.List use get_elem?, length
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Words
+
+-- The halves of a product of less than 2 ^ 128
+pub halves : (x y low high : ℕ)
+    → low < 2 ^ 64
+    → low + high * 2 ^ 64 ≡ x * y + 0
+    → bit_xor low high ≡ fold x y
+unfolding fold
+halves x y low high small is =
+    let is_low : low ≡ x * y % 2 ^ 64 = omega (small, is) in
+    let is_high : high ≡ x * y / 2 ^ 64 = omega (small, is) in
+    λ i. bit_xor (is_low i) (is_high i)
+
+-- One byte as a word
+pub one_byte : (bytes : List ℕ) (at x : ℕ) → get_elem? bytes at ≡ some x → x ≡ word 1 at bytes
+one_byte [] at x found = grind
+one_byte (b ∷ rest) zero x found = grind
+one_byte (b ∷ rest) (suc at) x found = one_byte rest at x found
+
+-- A byte above another
+pub byte_above : (high low : ℕ) → high < 256 → low < 256 → bit_or (high * 2 ^ 8 % 2 ^ 64) low ≡ high * 2 ^ 8 + low
+byte_above high low small few =
+    let fits : high * 2 ^ 8 % 2 ^ 64 ≡ high * 2 ^ 8 = omega small in
+    ap (λ it. bit_or it low) fits ∙ mul-two-pow-bit_or 8 high low few
+
+-- A shared word that the code reads
+pub seed_is : (seeds : List ℕ) (k v : ℕ) → get_elem? seeds k ≡ some v → v ≡ seed k seeds
+seed_is [] k v found = grind
+seed_is (s ∷ others) zero v found = grind
+seed_is (s ∷ others) (suc k) v found = seed_is others k v found
+
+-- Where a lane starts
+pub start_is : (seeds : List ℕ) (k v accumulator sum : ℕ)
+    → get_elem? seeds k ≡ some v
+    → sum ≡ (accumulator + v) % 2 ^ 64
+    → sum ≡ add accumulator (seed k seeds)
+start_is seeds k v accumulator sum found is = is ∙ ap (λ it. (accumulator + it) % 2 ^ 64) (seed_is seeds k v found)
+
+-- A rotation by the length, of which the code takes the six low bits first
+pub rotate_same : (x n : ℕ) → rotate x (n % 64) ≡ rotate x n
+rotate_same x n =
+    let same : n % 64 % 64 ≡ n % 64 = omega in λ i. (x * 2 ^ (64 - same i) + x / 2 ^ (same i)) % 2 ^ 64
+
+-- A number of 128 bits into the accumulator
+pub absorbed : (number accumulator low high key new' : ℕ) (seeds : List ℕ)
+    → low ≡ bit_and number 18446744073709551615
+    → high ≡ number / 2 ^ 64
+    → get_elem? seeds 0 ≡ some key
+    → new' ≡ fold (bit_xor low accumulator) (bit_xor high key)
+    → new' ≡ absorb number accumulator seeds
+absorbed number accumulator low high key new' seeds is_low is_high found is =
+    is
+    ∙ λ i. fold (bit_xor ((is_low ∙ bit_and-two-pow-sub-one 64 number) i) accumulator)
+        (bit_xor (is_high i) (seed_is seeds 0 key found i))
+
+-- ---- The shared words from one number
+
+pub six_seeds : (x a b c d e f : ℕ)
+    → a ≡ stir x
+    → b ≡ stir a
+    → c ≡ stir b
+    → d ≡ stir c
+    → e ≡ stir d
+    → f ≡ stir e
+    → bit_or a forced_ones ∷ bit_or b forced_ones ∷ bit_or c forced_ones ∷ bit_or d forced_ones
+        ∷ bit_or e forced_ones ∷ bit_or f forced_ones ∷ []
+      ≡ shared_seed x
+unfolding seeds_from
+six_seeds x a b c d e f is_a is_b is_c is_d is_e is_f =
+    let to_b : b ≡ stir (stir x) = is_b ∙ ap stir is_a in
+    let to_c : c ≡ stir (stir (stir x)) = is_c ∙ ap stir to_b in
+    let to_d : d ≡ stir (stir (stir (stir x))) = is_d ∙ ap stir to_c in
+    let to_e : e ≡ stir (stir (stir (stir (stir x)))) = is_e ∙ ap stir to_d in
+    let to_f : f ≡ stir (stir (stir (stir (stir (stir x))))) = is_f ∙ ap stir to_e in
+    λ i. bit_or (is_a i) forced_ones ∷ bit_or (to_b i) forced_ones ∷ bit_or (to_c i) forced_ones
+      ∷ bit_or (to_d i) forced_ones ∷ bit_or (to_e i) forced_ones ∷ bit_or (to_f i) forced_ones ∷ []
+
+-- ---- The two words of a short string
+
+mod _ (bytes : List ℕ) (len a b : ℕ) (is_len : len ≡ length bytes) where
+  pub ends_long : 8 ≤ len → a ≡ word 8 0 bytes → b ≡ word 8 (len - 8) bytes → (a, b) ≡ ends bytes
+  ends_long long is_a is_b =
+      let test : leb 8 (length bytes) ≡ true = grind only (long, is_len) in
+      rw (test) (λ i. (is_a i, (is_b ∙ ap (λ it. word 8 (it - 8) bytes) is_len) i))
+
+  pub ends_middle : len < 8 → 4 ≤ len → a ≡ word 4 0 bytes → b ≡ word 4 (len - 4) bytes → (a, b) ≡ ends bytes
+  ends_middle short long is_a is_b =
+      let not_long : leb 8 (length bytes) ≡ false = grind only (short, is_len) in
+      let test : leb 4 (length bytes) ≡ true = grind only (long, is_len) in
+      rw (not_long, test) (λ i. (is_a i, (is_b ∙ ap (λ it. word 4 (it - 4) bytes) is_len) i))
+
+  pub ends_few : len < 4
+      → 0 < len
+      → a ≡ word 1 0 bytes
+      → b ≡ word 1 (len - 1) bytes * 2 ^ 8 + word 1 (len / 2) bytes
+      → (a, b) ≡ ends bytes
+  ends_few short some' is_a is_b =
+      let not_long : leb 8 (length bytes) ≡ false = grind only (short, is_len) in
+      let not_middle : leb 4 (length bytes) ≡ false = grind only (short, is_len) in
+      let test : leb 1 (length bytes) ≡ true = grind only (some', is_len) in
+      rw (not_long, not_middle, test)
+        (λ i. (is_a i, (is_b ∙ ap (λ it. word 1 (it - 1) bytes * 2 ^ 8 + word 1 (it / 2) bytes) is_len) i))
+
+pub ends_none : (bytes : List ℕ) (len : ℕ) → len ≡ length bytes → len ≤ 0 → (0, 0) ≡ ends bytes
+ends_none [] len is_len none' = refl
+ends_none (b ∷ others) len is_len none' = absurd omega
+
+pub short_by : (bytes : List ℕ) (accumulator key new' : ℕ) (seeds : List ℕ) (last : ℕ × ℕ)
+    → last ≡ ends bytes
+    → get_elem? seeds 1 ≡ some key
+    → new' ≡ fold (bit_xor accumulator last.0) (bit_xor key last.1)
+    → new' ≡ hash_short bytes accumulator seeds
+unfolding hash_short
+short_by bytes accumulator key new' seeds last is_last found is =
+    is ∙ λ i. fold (bit_xor accumulator (is_last i).0) (bit_xor (seed_is seeds 1 key found i) (is_last i).1)
+
+-- ---- Lanes over blocks
+
+pub lane_none : (stride base n : ℕ) (bytes : List ℕ) (key start : ℕ)
+    → n ≡ 0
+    → start ≡ lane stride base n bytes key start
+unfolding lane
+lane_none stride base n bytes key start none' = sym (ap (λ it. lane stride base it bytes key start) none')
+
+-- One more block
+pub lane_step : (stride base n next a b : ℕ) (bytes : List ℕ) (key start s new' : ℕ)
+    → next ≡ suc n
+    → a ≡ base + stride * n
+    → b ≡ base + stride * n + stride / 2
+    → s ≡ lane stride base n bytes key start
+    → new' ≡ mix bytes key a b s
+    → new' ≡ lane stride base next bytes key start
+unfolding lane
+lane_step stride base n next a b bytes key start s new' count is_a is_b so_far is =
+    is
+    ∙ (λ i. mix bytes key (is_a i) (is_b i) (so_far i))
+    ∙ sym (ap (λ it. lane stride base it bytes key start) count)
+
+-- The lanes after the wide blocks, if there are any
+pub wide_yes : (bytes : List ℕ) (accumulator : ℕ) (seeds : List ℕ) (n key i1 i2 i3 i4 i5 s0 s1 s2 s3 s4 s5 x0 x1 : ℕ)
+    → 256 < length bytes
+    → n ≡ wide_blocks (length bytes)
+    → key ≡ seed 0 seeds
+    → i1 ≡ add accumulator (seed 1 seeds)
+    → i2 ≡ add accumulator (seed 2 seeds)
+    → i3 ≡ add accumulator (seed 3 seeds)
+    → i4 ≡ add accumulator (seed 4 seeds)
+    → i5 ≡ add accumulator (seed 5 seeds)
+    → s0 ≡ lane 96 0 n bytes key accumulator
+    → s1 ≡ lane 96 8 n bytes key i1
+    → s2 ≡ lane 96 16 n bytes key i2
+    → s3 ≡ lane 96 24 n bytes key i3
+    → s4 ≡ lane 96 32 n bytes key i4
+    → s5 ≡ lane 96 40 n bytes key i5
+    → x0 ≡ bit_xor s0 s4
+    → x1 ≡ bit_xor s1 s5
+    → (x0, x1, s2, s3) ≡ wide bytes accumulator seeds
+unfolding wide
+wide_yes bytes accumulator seeds n key i1 i2 i3 i4 i5 s0 s1 s2 s3 s4 s5 x0 x1 many is_n is_key is_1 is_2 is_3 is_4 is_5
+    to_0 to_1 to_2 to_3 to_4 to_5 is_x0 is_x1 =
+    let test : ltb 256 (length bytes) ≡ true = grind only (many) in
+    let six : (base start begin s : ℕ)
+        → begin ≡ start
+        → s ≡ lane 96 base n bytes key begin
+        → s ≡ lane 96 base (wide_blocks (length bytes)) bytes (seed 0 seeds) start =
+      λ base start begin s is_begin so_far. so_far ∙ λ i. lane 96 base (is_n i) bytes (is_key i) (is_begin i) in
+    let p0 = six 0 accumulator accumulator s0 refl to_0 in
+    let p1 = six 8 _ i1 s1 is_1 to_1 in
+    let p2 = six 16 _ i2 s2 is_2 to_2 in
+    let p3 = six 24 _ i3 s3 is_3 to_3 in
+    let p4 = six 32 _ i4 s4 is_4 to_4 in
+    let p5 = six 40 _ i5 s5 is_5 to_5 in
+    rw (test)
+      (λ i. ((is_x0 ∙ λ j. bit_xor (p0 j) (p4 j)) i, (is_x1 ∙ λ j. bit_xor (p1 j) (p5 j)) i, p2 i, p3 i))
+
+-- The lanes if there are no wide blocks
+pub wide_no : (bytes : List ℕ) (accumulator : ℕ) (seeds : List ℕ) (i1 i2 i3 : ℕ)
+    → length bytes ≤ 256
+    → i1 ≡ add accumulator (seed 1 seeds)
+    → i2 ≡ add accumulator (seed 2 seeds)
+    → i3 ≡ add accumulator (seed 3 seeds)
+    → (accumulator, i1, i2, i3) ≡ wide bytes accumulator seeds
+unfolding wide
+wide_no bytes accumulator seeds i1 i2 i3 few is_1 is_2 is_3 =
+    let test : ltb 256 (length bytes) ≡ false = grind only (few) in
+    rw (test) (λ i. (accumulator, is_1 i, is_2 i, is_3 i))
+
+-- The lanes after the narrow blocks, if there are any
+pub narrow_yes : (bytes : List ℕ) (accumulator : ℕ) (seeds : List ℕ) (from n key s0 s1 s2 s3 x0 x1 : ℕ)
+    (before : ℕ × ℕ × ℕ × ℕ)
+    → 128 < length bytes
+    → from ≡ 96 * wide_blocks (length bytes)
+    → n ≡ narrow_blocks (length bytes - from)
+    → key ≡ seed 0 seeds
+    → before ≡ wide bytes accumulator seeds
+    → s0 ≡ lane 64 from n bytes key before.0
+    → s1 ≡ lane 64 (from + 8) n bytes key before.1
+    → s2 ≡ lane 64 (from + 16) n bytes key before.2
+    → s3 ≡ lane 64 (from + 24) n bytes key before.3
+    → x0 ≡ bit_xor s0 s2
+    → x1 ≡ bit_xor s1 s3
+    → (x0, x1) ≡ narrow bytes accumulator seeds
+unfolding narrow
+narrow_yes bytes accumulator seeds from n key s0 s1 s2 s3 x0 x1 before many is_from is_n is_key is_before to_0 to_1 to_2
+    to_3 is_x0 is_x1 =
+    let test : ltb 128 (length bytes) ≡ true = grind only (many) in
+    let far = 96 * wide_blocks (length bytes) in
+    let count : n ≡ narrow_blocks (length bytes - far) = is_n ∙ ap (λ it. narrow_blocks (length bytes - it)) is_from in
+    let four : (base place start begin s : ℕ)
+        → base ≡ place
+        → begin ≡ start
+        → s ≡ lane 64 base n bytes key begin
+        → s ≡ lane 64 place (narrow_blocks (length bytes - far)) bytes (seed 0 seeds) start =
+      λ base place start begin s is_base is_begin so_far.
+        so_far ∙ λ i. lane 64 (is_base i) (count i) bytes (is_key i) (is_begin i) in
+    let p0 = four from (far + 8 * 0) _ before.0 s0 (omega is_from) (λ i. (is_before i).0) to_0 in
+    let p1 = four (from + 8) (far + 8 * 1) _ before.1 s1 (omega is_from) (λ i. (is_before i).1) to_1 in
+    let p2 = four (from + 16) (far + 8 * 2) _ before.2 s2 (omega is_from) (λ i. (is_before i).2) to_2 in
+    let p3 = four (from + 24) (far + 8 * 3) _ before.3 s3 (omega is_from) (λ i. (is_before i).3) to_3 in
+    rw (test) (λ i. ((is_x0 ∙ λ j. bit_xor (p0 j) (p2 j)) i, (is_x1 ∙ λ j. bit_xor (p1 j) (p3 j)) i))
+
+-- The lanes if there are no narrow blocks
+pub narrow_no : (bytes : List ℕ) (accumulator : ℕ) (seeds : List ℕ) (i1 : ℕ)
+    → length bytes ≤ 128
+    → i1 ≡ add accumulator (seed 1 seeds)
+    → (accumulator, i1) ≡ narrow bytes accumulator seeds
+unfolding narrow wide
+narrow_no bytes accumulator seeds i1 few is_1 =
+    let test : ltb 128 (length bytes) ≡ false = grind only (few) in
+    let none' : ltb 256 (length bytes) ≡ false = grind only (few) in
+    rw (test, none') (λ i. (accumulator, is_1 i))
+
+-- ---- The bytes that are left
+
+pub closing_first : (at end a b : ℕ) (bytes : List ℕ) (key start new' : ℕ)
+    → a ≡ at
+    → b ≡ end - 16
+    → new' ≡ mix bytes key a b start
+    → new' ≡ closing at end 1 bytes key start
+unfolding closing
+closing_first at end a b bytes key start new' is_a is_b is =
+    let place : a ≡ at + 16 * 0 = omega is_a in
+    is ∙ λ i. mix bytes key (place i) (is_b i) start
+
+pub closing_more : (at end n a b : ℕ) (bytes : List ℕ) (key start s new' : ℕ)
+    → a ≡ at + 16 * n
+    → b ≡ end - 16 * suc n
+    → s ≡ closing at end n bytes key start
+    → new' ≡ mix bytes key a b s
+    → new' ≡ closing at end (suc n) bytes key start
+unfolding closing
+closing_more at end n a b bytes key start s new' is_a is_b so_far is =
+    is ∙ λ i. mix bytes key (is_a i) (is_b i) (so_far i)
+
+pub close_by : (bytes : List ℕ) (key from len steps s0 s1 r0 r1 : ℕ)
+    → len ≡ length bytes
+    → steps ≡ min 4 ((len - from) / 32 + 1)
+    → r0 ≡ closing from len steps bytes key s0
+    → r1 ≡ closing (from + 8) (len + 8) steps bytes key s1
+    → bit_xor r0 r1 ≡ close bytes key from s0 s1
+unfolding close
+close_by bytes key from len steps s0 s1 r0 r1 is_len is_steps to_0 to_1 =
+    let count : steps ≡ min 4 ((length bytes - from) / 32 + 1) = is_steps ∙ λ i. min 4 ((is_len i - from) / 32 + 1) in
+    λ i. bit_xor
+      ((to_0 ∙ λ j. closing from (is_len j) (count j) bytes key s0) i)
+      ((to_1 ∙ λ j. closing (from + 8) (is_len j + 8) (count j) bytes key s1) i)
+
+pub long_by : (bytes : List ℕ) (accumulator : ℕ) (seeds : List ℕ) (key from s0 s1 result : ℕ)
+    → from ≡ rest (length bytes)
+    → key ≡ seed 0 seeds
+    → (s0, s1) ≡ narrow bytes accumulator seeds
+    → result ≡ close bytes key from s0 s1
+    → result ≡ hash_long bytes accumulator seeds
+unfolding hash_long
+long_by bytes accumulator seeds key from s0 s1 result is_from is_key before is =
+    is ∙ λ i. close bytes (is_key i) (is_from i) (before i).0 (before i).1
+
+-- ---- The hasher
+
+abbrev pub hasher : (accumulator sponge sponge_len : ℕ) (seeds : List ℕ) → Hasher
+hasher accumulator sponge sponge_len seeds =
+    record { accumulator = accumulator; sponge = sponge; sponge_len = sponge_len; seeds = seeds }
+
+pub same_hasher : {a b s t l m : ℕ} {seeds : List ℕ} → a ≡ b → s ≡ t → l ≡ m → hasher a s l seeds ≡ hasher b t m seeds
+same_hasher {seeds} first second third = λ i. hasher (first i) (second i) (third i) seeds
+
+-- The sponge was full
+pub pushed_full : (bits number new' : ℕ) (h : Hasher)
+    → 128 < h.sponge_len + bits
+    → new' ≡ absorb h.sponge h.accumulator h.seeds
+    → hasher new' number bits h.seeds ≡ write_bits bits number h
+unfolding write_bits
+pushed_full bits number new' h full is =
+    let test : ltb 128 (h.sponge_len + bits) ≡ true = grind only (full) in
+    rw (test) (λ i. hasher (is i) number bits h.seeds)
+
+-- The sponge had room
+pub pushed_room : (bits number : ℕ) (h : Hasher)
+    → h.sponge_len + bits ≤ 128
+    → hasher h.accumulator (bit_or h.sponge (number * 2 ^ h.sponge_len % 2 ^ 128)) (h.sponge_len + bits) h.seeds
+      ≡ write_bits bits number h
+unfolding write_bits
+pushed_room bits number h room =
+    let test : ltb 128 (h.sponge_len + bits) ≡ false = grind only (room) in rw (test) refl
+
+mod _ (bytes : List ℕ) (h : Hasher) (len turned new' : ℕ) (is_len : len ≡ length bytes)
+    (is_turned : turned ≡ rotate h.accumulator (len % 64)) where
+  to_spec : turned ≡ rotate h.accumulator (length bytes)
+  to_spec = is_turned ∙ rotate_same h.accumulator len ∙ ap (rotate h.accumulator) is_len
+
+  pub wrote_short : len ≤ 16
+      → new' ≡ hash_short bytes turned h.seeds
+      → hasher new' h.sponge h.sponge_len h.seeds ≡ write bytes h
+  unfolding write
+  wrote_short short is =
+      let test : leb (length bytes) 16 ≡ true = grind only (short, is_len) in
+      rw (test)
+        (λ i. hasher ((is ∙ ap (λ it. hash_short bytes it h.seeds) to_spec) i) h.sponge h.sponge_len h.seeds)
+
+  pub wrote_long : 16 < len
+      → new' ≡ hash_long bytes turned h.seeds
+      → hasher new' h.sponge h.sponge_len h.seeds ≡ write bytes h
+  unfolding write
+  wrote_long long is =
+      let test : leb (length bytes) 16 ≡ false = grind only (long, is_len) in
+      rw (test)
+        (λ i. hasher ((is ∙ ap (λ it. hash_long bytes it h.seeds) to_spec) i) h.sponge h.sponge_len h.seeds)
+
+pub finish_some : (h : Hasher) (value : ℕ)
+    → 0 < h.sponge_len
+    → value ≡ absorb h.sponge h.accumulator h.seeds
+    → value ≡ finish h
+unfolding finish
+finish_some h value some' is =
+    let test : ltb 0 h.sponge_len ≡ true = grind only (some') in rw (test) is
+
+pub finish_none : (h : Hasher) (value : ℕ) → h.sponge_len ≤ 0 → value ≡ h.accumulator → value ≡ finish h
+unfolding finish
+finish_none h value none' is =
+    let test : ltb 0 h.sponge_len ≡ false = grind only (none') in rw (test) is

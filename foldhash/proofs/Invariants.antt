@@ -1,0 +1,40 @@
+-- Copyright 2026 The foldhash-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the two loops over blocks keep: each variable is its lane after the blocks so far.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.foldhash.crate.given use bytes-hash_blocks-given
+from Rattle.foldhash.specs use lane
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub bytes-hash_blocks {𝓁} : bytes-hash_blocks-given {𝓁, _}
+bytes-hash_blocks = record {
+  wide = λ now.
+    let bytes = now.bytes.now in
+    let n = now.at / 96 in
+    (now.at % 96 ≡ 0)
+    × (160 < length bytes - now.at)
+    × (now.s0 ≡ lane 96 0 n bytes now.key now.s0-initial)
+    × (now.s1 ≡ lane 96 8 n bytes now.key now.s1-initial)
+    × (now.s2 ≡ lane 96 16 n bytes now.key now.s2-initial)
+    × (now.s3 ≡ lane 96 24 n bytes now.key now.s3-initial)
+    × (now.s4 ≡ lane 96 32 n bytes now.key now.s4-initial)
+    × (now.s5 ≡ lane 96 40 n bytes now.key now.s5-initial);
+  wide-measure = λ now. length now.bytes - now.at;
+  narrow = λ now.
+    let bytes = now.bytes.now in
+    let from = now.at-initial in
+    let n = (now.at - from) / 64 in
+    ((now.at - from) % 64 ≡ 0)
+    × (from ≤ now.at)
+    × (64 < length bytes - now.at)
+    × (now.s0 ≡ lane 64 from n bytes now.key now.s0-initial)
+    × (now.s1 ≡ lane 64 (from + 8) n bytes now.key now.s1-initial)
+    × (now.s2 ≡ lane 64 (from + 16) n bytes now.key now.s2-initial)
+    × (now.s3 ≡ lane 64 (from + 24) n bytes now.key now.s3-initial);
+  narrow-measure = λ now. length now.bytes - now.at;
+}

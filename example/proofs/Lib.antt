@@ -1,0 +1,28 @@
+-- Copyright 2026 The foldhash-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The two answers that need a law of the hash. Both cite the library's contracts, and then a lemma.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.example.crate.needs use of_number-returns-goal, of_own_seed-returns-goal
+from Rattle.foldhash.specs use finish, write_bits
+from Rattle.foldhash.specs.Lemmas use one-word, own-seed
+from std.Path use ap, ◌∙◌
+
+pub ruleset default_tactic = (auto)
+
+pub of_number-returns {𝓁} : of_number-returns-goal {𝓁}
+of_number-returns known =
+    known.finish.ensures.value
+    ∙ ap finish (known.write_u64.ensures.value ∙ ap (write_bits 64 known.args.key) known.with_seed-hasher.ensures.value)
+    ∙ one-word known.args.key known.args.per_hasher_seed known.args.shared.now known.ranges.key
+
+pub of_own_seed-returns {𝓁} : of_own_seed-returns-goal {𝓁}
+of_own_seed-returns known =
+    known.finish.ensures.value
+    ∙ ap finish
+        (known.write_u64.ensures.value
+          ∙ ap (write_bits 64 known.args.per_hasher_seed) known.with_seed-hasher.ensures.value)
+    ∙ own-seed known.args.per_hasher_seed known.args.shared.now known.ranges.per_hasher_seed

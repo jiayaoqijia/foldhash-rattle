@@ -1,0 +1,74 @@
+// Copyright 2026 The foldhash-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The six words that many hashers share.
+
+use crate::bytes::folded_multiply;
+use std::marker::Model;
+
+const ARBITRARY5: u64 = 0xbe54_66cf_34e9_0c6c;
+const ARBITRARY6: u64 = 0xc0ac_29b7_c97c_50dd;
+const ARBITRARY7: u64 = 0x3f84_d5b5_b547_0917;
+const ARBITRARY8: u64 = 0x9216_d5d9_8979_fb1b;
+const ARBITRARY9: u64 = 0xd131_0ba6_98df_b5ac;
+const ARBITRARY10: u64 = 0x2ffd_72db_d01a_dfb7;
+const ARBITRARY11: u64 = 0xb8e1_afed_6a26_7e96;
+
+const FORCED_ONES: u64 = (1 << 63) | (1 << 31) | 1;
+
+/// Used for `FixedState`.
+static FIXED_GLOBAL_SEED: SharedSeed =
+    SharedSeed { seeds: [ARBITRARY6, ARBITRARY7, ARBITRARY8, ARBITRARY9, ARBITRARY10, ARBITRARY11] };
+
+/// A seed that many hashers can share. A contract sees its six words.
+///
+/// The crate's `global_random`, which takes these words from addresses and from the clock, isn't here.
+#[derive(Clone, Drop)]
+pub struct SharedSeed {
+    pub(crate) seeds: [u64; 6],
+}
+
+impl Model for SharedSeed {
+    ghost Value = { List ℕ };
+    ghost SharedSeed = { λ seeds. seeds };
+}
+
+/// Three folded multiplies.
+#[inline(always)]
+const fn stir(x: u64) -> u64
+    ensures { result ≡ specs.stir x }
+{
+    folded_multiply(folded_multiply(folded_multiply(x, ARBITRARY5), ARBITRARY5), ARBITRARY5)
+}
+
+impl SharedSeed {
+    /// The fixed seed that `FixedState` uses.
+    #[inline(always)]
+    pub const fn global_fixed() -> &'static SharedSeed
+        ensures { result.now ≡ specs.fixed_seeds }
+    {
+        &FIXED_GLOBAL_SEED
+    }
+
+    /// The six words that one number gives. Each of them has the bits 0, 31 and 63 set.
+    pub const fn from_u64(seed: u64) -> SharedSeed
+        ensures { result ≡ specs.shared_seed seed }
+    {
+        let seed_a = stir(seed);
+        let seed_b = stir(seed_a);
+        let seed_c = stir(seed_b);
+        let seed_d = stir(seed_c);
+        let seed_e = stir(seed_d);
+        let seed_f = stir(seed_e);
+        SharedSeed {
+            seeds: [
+                seed_a | FORCED_ONES,
+                seed_b | FORCED_ONES,
+                seed_c | FORCED_ONES,
+                seed_d | FORCED_ONES,
+                seed_e | FORCED_ONES,
+                seed_f | FORCED_ONES,
+            ],
+        }
+    }
+}

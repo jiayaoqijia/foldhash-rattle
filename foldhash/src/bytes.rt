@@ -1,0 +1,166 @@
+// Copyright 2026 The foldhash-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The folded multiply, and what it makes of a byte string.
+
+use core::slice::copy_chunk_at;
+
+/// The halves of the whole product, joined by xor. This is the crate's code for processors that multiply two words to
+/// 128 bits, such as x86-64.
+#[inline(always)]
+pub(crate) const fn folded_multiply(x: u64, y: u64) -> u64
+    ensures { result ≡ specs.fold x y }
+{
+    let (low, high) = x.carrying_mul(y, 0);
+    low ^ high
+}
+
+/// The 8 bytes from `at` on, the lowest first.
+#[inline(always)]
+fn load(bytes: &[u8], at: usize) -> u64
+    requires { at + 8 ≤ length bytes.now }
+    ensures { result ≡ specs.word 8 at bytes.now }
+{
+    u64::from_le_bytes(copy_chunk_at::<u8, 8>(bytes, at))
+}
+
+/// The 4 bytes from `at` on, the lowest first.
+#[inline(always)]
+fn load_short(bytes: &[u8], at: usize) -> u64
+    requires { at + 4 ≤ length bytes.now }
+    ensures { result ≡ specs.word 4 at bytes.now }
+{
+    u32::from_le_bytes(copy_chunk_at::<u8, 4>(bytes, at)) as u64
+}
+
+/// The byte at `at`.
+#[inline(always)]
+fn byte(bytes: &[u8], at: usize) -> u64
+    requires { at + 1 ≤ length bytes.now }
+    ensures { (result ≡ specs.word 1 at bytes.now) × (result < 256) }
+{
+    bytes[at] as u64
+}
+
+/// The two words of a string of at most 16 bytes.
+#[inline(always)]
+fn short_ends(bytes: &[u8]) -> (u64, u64)
+    requires { length bytes.now ≤ 16 }
+    ensures { result ≡ specs.ends bytes.now }
+{
+    let len = bytes.len();
+    if len >= 8 {
+        (load(bytes, 0), load(bytes, len - 8))
+    } else if len >= 4 {
+        (load_short(bytes, 0), load_short(bytes, len - 4))
+    } else if len > 0 {
+        (byte(bytes, 0), byte(bytes, len - 1) << 8 | byte(bytes, len / 2))
+    } else {
+        (0, 0)
+    }
+}
+
+/// Hashes a string of at most 16 bytes.
+#[inline(always)]
+pub(crate) fn hash_bytes_short(bytes: &[u8], accumulator: u64, seeds: &[u64; 6]) -> u64
+    requires { length bytes.now ≤ 16 }
+    ensures { result ≡ specs.hash_short bytes.now accumulator seeds.now }
+{
+    let (first, second) = short_ends(bytes);
+    folded_multiply(accumulator ^ first, seeds[1] ^ second)
+}
+
+/// What a lane becomes when it takes in the words at `a` and at `b`.
+#[inline(always)]
+fn mixed(bytes: &[u8], a: usize, b: usize, lane: u64, key: u64) -> u64
+    requires { (a + 8 ≤ length bytes.now) × (b + 8 ≤ length bytes.now) }
+    ensures { result ≡ specs.mix bytes.now key a b lane }
+{
+    folded_multiply(load(bytes, a) ^ lane, load(bytes, b) ^ key)
+}
+
+/// Lanes 0 and 1 take the bytes from `at` on, of which there are more than 16 and no more than 128 that count: 16
+/// from each side at a time, up to four times.
+#[inline(always)]
+fn close(bytes: &[u8], at: usize, lane0: u64, lane1: u64, key: u64) -> u64
+    requires { at + 16 < length bytes.now }
+    ensures { result ≡ specs.close bytes.now key at lane0 lane1 }
+{
+    let len = bytes.len();
+    let left = len - at;
+    let mut s0 = mixed(bytes, at, len - 16, lane0, key);
+    let mut s1 = mixed(bytes, at + 8, len - 8, lane1, key);
+    if left >= 32 {
+        s0 = mixed(bytes, at + 16, len - 32, s0, key);
+        s1 = mixed(bytes, at + 24, len - 24, s1, key);
+        if left >= 64 {
+            s0 = mixed(bytes, at + 32, len - 48, s0, key);
+            s1 = mixed(bytes, at + 40, len - 40, s1, key);
+            if left >= 96 {
+                s0 = mixed(bytes, at + 48, len - 64, s0, key);
+                s1 = mixed(bytes, at + 56, len - 56, s1, key);
+            }
+        }
+    }
+    s0 ^ s1
+}
+
+/// Hashes a string of more than 128 bytes: blocks of 96 bytes on six lanes while more than 256 bytes are left, blocks
+/// of 64 bytes on four lanes while more than 128 are left, and then the rest.
+#[inline(never)]
+fn hash_blocks(bytes: &[u8], accumulator: u64, seeds: &[u64; 6]) -> u64
+    requires { 128 < length bytes.now }
+    ensures { result ≡ specs.hash_long bytes.now accumulator seeds.now }
+{
+    let len = bytes.len();
+    let key = seeds[0];
+    let mut s0 = accumulator;
+    let mut s1 = accumulator.wrapping_add(seeds[1]);
+    let mut s2 = accumulator.wrapping_add(seeds[2]);
+    let mut s3 = accumulator.wrapping_add(seeds[3]);
+    let mut at = 0;
+
+    if len > 256 {
+        let mut s4 = accumulator.wrapping_add(seeds[4]);
+        let mut s5 = accumulator.wrapping_add(seeds[5]);
+        'wide: while len - at > 256 {
+            s0 = mixed(bytes, at, at + 48, s0, key);
+            s1 = mixed(bytes, at + 8, at + 56, s1, key);
+            s2 = mixed(bytes, at + 16, at + 64, s2, key);
+            s3 = mixed(bytes, at + 24, at + 72, s3, key);
+            s4 = mixed(bytes, at + 32, at + 80, s4, key);
+            s5 = mixed(bytes, at + 40, at + 88, s5, key);
+            at += 96;
+        }
+        s0 ^= s4;
+        s1 ^= s5;
+    }
+    prove! { (at ≡ 96 * specs.wide_blocks len) × ((s0, s1, s2, s3) ≡ specs.wide bytes.now accumulator seeds.now) };
+
+    'narrow: while len - at > 128 {
+        s0 = mixed(bytes, at, at + 32, s0, key);
+        s1 = mixed(bytes, at + 8, at + 40, s1, key);
+        s2 = mixed(bytes, at + 16, at + 48, s2, key);
+        s3 = mixed(bytes, at + 24, at + 56, s3, key);
+        at += 64;
+    }
+    close(bytes, at, s0 ^ s2, s1 ^ s3, key)
+}
+
+/// Hashes a string of more than 16 bytes and no more than 128: there are no blocks.
+#[inline(never)]
+fn hash_medium(bytes: &[u8], accumulator: u64, seeds: &[u64; 6]) -> u64
+    requires { (16 < length bytes.now) × (length bytes.now ≤ 128) }
+    ensures { result ≡ specs.hash_long bytes.now accumulator seeds.now }
+{
+    close(bytes, 0, accumulator, accumulator.wrapping_add(seeds[1]), seeds[0])
+}
+
+/// Hashes a string of more than 16 bytes.
+#[inline(always)]
+pub(crate) fn hash_bytes_long(bytes: &[u8], accumulator: u64, seeds: &[u64; 6]) -> u64
+    requires { 16 < length bytes.now }
+    ensures { result ≡ specs.hash_long bytes.now accumulator seeds.now }
+{
+    if bytes.len() > 128 { hash_blocks(bytes, accumulator, seeds) } else { hash_medium(bytes, accumulator, seeds) }
+}

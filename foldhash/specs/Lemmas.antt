@@ -1,0 +1,192 @@
+-- Copyright 2026 The foldhash-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Laws of the hash, for proofs about programs that use it. None of them says that the hash spreads its keys well, or
+-- that collisions are rare or hard to find. Some say where it doesn't tell two inputs apart.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.foldhash.specs use
+    Hasher, arbitrary3, arbitrary4, fast_seed, finish, fixed_seeds, fold, forced_ones, hash_short, new,
+    quality_seed, seed, seeds_from, shared_seed, write, write_bits, write_wide
+from native.Bits use
+    bit_and-bit_or_self, bit_and_comm, bit_or_comm, bit_xor-lt-two-pow, bit_xor_self, mul-two-pow-bit_or,
+    zero-bit_or, zero-bit_xor
+from native.Bool use ltb
+from native.List use length
+from native.Nat use mul-le-mul, mul_comm, zero-mul
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The folded multiply
+
+pub fold-small : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 → fold x y < 2 ^ 64
+unfolding fold
+fold-small x y small few =
+    let first : x ≤ 2 ^ 64 - 1 = omega small in
+    let second : y ≤ 2 ^ 64 - 1 = omega few in
+    let product : x * y ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1) = mul-le-mul first second in
+    bit_xor-lt-two-pow 64 (x * y % 2 ^ 64) (x * y / 2 ^ 64) omega (omega product)
+
+pub fold_comm : (x y : ℕ) → fold x y ≡ fold y x
+unfolding fold
+fold_comm x y = ap (λ it. bit_xor (it % 2 ^ 64) (it / 2 ^ 64)) (mul_comm x y)
+
+-- Zero gives zero, whatever the other word is. The crate's comments call this a weak point.
+pub fold-zero : (y : ℕ) → fold 0 y ≡ 0
+unfolding fold
+fold-zero y = ap (λ it. bit_xor (it % 2 ^ 64) (it / 2 ^ 64)) (zero-mul y)
+
+-- ---- Seeds
+
+-- A seed of 0 is the default, as the crate's documentation says, in `fast` and in `quality`.
+pub fast-default : fast_seed 0 ≡ arbitrary3
+fast-default = refl
+
+pub quality-default : quality_seed 0 ≡ fast_seed 0
+quality-default = ap fast_seed (fold-zero arbitrary4)
+
+pub shared-count : (x : ℕ) → length (shared_seed x) ≡ 6
+unfolding seeds_from
+shared-count x = refl
+
+forced : (a : ℕ) → bit_and (bit_or a forced_ones) forced_ones ≡ forced_ones
+forced a =
+    bit_and_comm (bit_or a forced_ones) forced_ones
+    ∙ ap (bit_and forced_ones) (bit_or_comm a forced_ones)
+    ∙ bit_and-bit_or_self forced_ones a
+
+-- Each shared word that `SharedSeed::from_u64` makes has the bits 0, 31 and 63 set, so none of them is zero.
+pub shared-forced : (x k : ℕ) → k < 6 → bit_and (seed k (shared_seed x)) forced_ones ≡ forced_ones
+unfolding seeds_from
+shared-forced x zero _ = forced _
+shared-forced x (suc zero) _ = forced _
+shared-forced x (suc (suc zero)) _ = forced _
+shared-forced x (suc (suc (suc zero))) _ = forced _
+shared-forced x (suc (suc (suc (suc zero)))) _ = forced _
+shared-forced x (suc (suc (suc (suc (suc zero))))) _ = forced _
+shared-forced x (suc (suc (suc (suc (suc (suc k)))))) few = absurd omega
+
+-- ---- A sequence of writes
+
+-- One call of a hasher: `write`, one of `write_u8` to `write_u64` and `write_usize` with its number of bits, or
+-- `write_u128`. A signed integer counts as the unsigned one with the same bits.
+pub data Write : Type 0 where
+  bytes : List ℕ → Write
+  bits : ℕ → ℕ → Write
+  wide : ℕ → Write
+
+abbrev pub step : Write → Hasher → Hasher
+step (bytes them) = write them
+step (bits count number) = write_bits count number
+step (wide number) = write_wide number
+
+-- The hasher after these calls, in this order
+unfoldable pub run : List Write → Hasher → Hasher
+run [] h = h
+run (w ∷ ws) h = run ws (step w h)
+
+-- The hash of a sequence of calls: it depends on the calls, the seed and the six shared words, and on nothing else.
+-- So equal sequences have equal hashes.
+abbrev pub hash : (per_hasher_seed : ℕ) (seeds : List ℕ) → List Write → ℕ
+hash per_hasher_seed seeds calls = finish (run calls (new per_hasher_seed seeds))
+
+-- Calls can be made in two runs.
+pub run-append : (first second : List Write) (h : Hasher) → run (first ++ second) h ≡ run second (run first h)
+unfolding run
+run-append [] second h = refl
+run-append (w ∷ ws) second h = run-append ws second (step w h)
+
+cond-field : {X Y : Type 0} (f : X → Y) (c : Bool) (a b : X) → f (cond c a b) ≡ cond c (f a) (f b)
+cond-field f true a b = refl
+cond-field f false a b = refl
+
+cond-same : {Y : Type 0} (c : Bool) (a : Y) → cond c a a ≡ a
+cond-same true a = refl
+cond-same false a = refl
+
+-- No call changes the shared words.
+pub step-seeds : (w : Write) (h : Hasher) → (step w h).seeds ≡ h.seeds
+unfolding write write_bits
+step-seeds (bytes them) h = refl
+step-seeds (bits count number) h =
+    cond-field (λ (it : Hasher). it.seeds) (ltb 128 (h.sponge_len + count)) _ _ ∙ cond-same _ h.seeds
+step-seeds (wide number) h = refl
+
+pub run-seeds : (ws : List Write) (h : Hasher) → (run ws h).seeds ≡ h.seeds
+unfolding run
+run-seeds [] h = refl
+run-seeds (w ∷ ws) h = run-seeds ws (step w h) ∙ step-seeds w h
+
+-- A hasher that was given nothing gives back its seed.
+pub finish-new : (per_hasher_seed : ℕ) (seeds : List ℕ) → finish (new per_hasher_seed seeds) ≡ per_hasher_seed
+unfolding finish
+finish-new per_hasher_seed seeds = refl
+
+-- ---- One integer
+
+-- The hash of one `u64` from a new hasher is one folded multiply.
+pub one-word : (x per_hasher_seed : ℕ) (seeds : List ℕ)
+    → x < 2 ^ 64
+    → finish (write_bits 64 x (new per_hasher_seed seeds)) ≡ fold (bit_xor x per_hasher_seed) (seed 0 seeds)
+unfolding finish write_bits
+one-word x per_hasher_seed seeds small =
+    let sponge = bit_or 0 (x * 2 ^ 0 % 2 ^ 128) in
+    let is : sponge ≡ x = zero-bit_or (x * 2 ^ 0 % 2 ^ 128) ∙ omega small in
+    let low : sponge % 2 ^ 64 ≡ x = omega (is, small) in
+    let none' : sponge / 2 ^ 64 ≡ 0 = omega (is, small) in
+    λ i. fold (bit_xor (low i) per_hasher_seed) ((ap (λ it. bit_xor it (seed 0 seeds)) none' ∙ zero-bit_xor _) i)
+
+-- ---- What this hash does not give
+
+-- The `u64` that equals the hasher's own seed has the hash 0, whatever the shared words are.
+pub own-seed : (per_hasher_seed : ℕ) (seeds : List ℕ)
+    → per_hasher_seed < 2 ^ 64
+    → finish (write_bits 64 per_hasher_seed (new per_hasher_seed seeds)) ≡ 0
+own-seed per_hasher_seed seeds small =
+    one-word per_hasher_seed per_hasher_seed seeds small
+    ∙ ap (λ it. fold it (seed 0 seeds)) (bit_xor_self per_hasher_seed)
+    ∙ fold-zero (seed 0 seeds)
+
+-- Integers are packed into the sponge with no mark of their types: two `u8` are the `u16` that they spell.
+pub two-bytes : (a b per_hasher_seed : ℕ) (seeds : List ℕ)
+    → a < 256
+    → b < 256
+    → write_bits 8 b (write_bits 8 a (new per_hasher_seed seeds))
+      ≡ write_bits 16 (a + b * 2 ^ 8) (new per_hasher_seed seeds)
+unfolding write_bits
+two-bytes a b per_hasher_seed seeds small few =
+    let first : bit_or 0 (a * 2 ^ 0 % 2 ^ 128) ≡ a = zero-bit_or (a * 2 ^ 0 % 2 ^ 128) ∙ omega small in
+    let second : b * 2 ^ 8 % 2 ^ 128 ≡ b * 2 ^ 8 = omega few in
+    let whole : bit_or 0 ((a + b * 2 ^ 8) * 2 ^ 0 % 2 ^ 128) ≡ b * 2 ^ 8 + a =
+      zero-bit_or ((a + b * 2 ^ 8) * 2 ^ 0 % 2 ^ 128) ∙ omega (small, few) in
+    let sponge : bit_or (bit_or 0 (a * 2 ^ 0 % 2 ^ 128)) (b * 2 ^ 8 % 2 ^ 128)
+        ≡ bit_or 0 ((a + b * 2 ^ 8) * 2 ^ 0 % 2 ^ 128) =
+      (λ i. bit_or (first i) (second i))
+      ∙ bit_or_comm a (b * 2 ^ 8)
+      ∙ mul-two-pow-bit_or 8 b a small
+      ∙ sym whole in
+    λ i. record { accumulator = per_hasher_seed; sponge = sponge i; sponge_len = 16; seeds = seeds }
+
+-- `write` and `write_u128` go straight to the accumulator, and integers wait in the sponge. So while the sponge has
+-- room, the hash doesn't see whether a slice came before an integer or after it.
+pub write-bits-swap : (them : List ℕ) (count number : ℕ) (h : Hasher)
+    → h.sponge_len + count ≤ 128
+    → write them (write_bits count number h) ≡ write_bits count number (write them h)
+unfolding write write_bits
+write-bits-swap them count number h room =
+    let test : ltb 128 (h.sponge_len + count) ≡ false = grind only (room) in rw (test) refl
+
+pub wide-bits-swap : (large count number : ℕ) (h : Hasher)
+    → h.sponge_len + count ≤ 128
+    → write_wide large (write_bits count number h) ≡ write_bits count number (write_wide large h)
+unfolding write_bits
+wide-bits-swap large count number h room =
+    let test : ltb 128 (h.sponge_len + count) ≡ false = grind only (room) in rw (test) refl
+
+-- It matters how a slice is cut: the bytes 1 and 2 at once, and one after the other, from `FixedState::default()`
+pub cuts-count : finish (write [ 2 ] (write [ 1 ] (new (fast_seed 0) fixed_seeds)))
+    ≢ finish (write [ 1, 2 ] (new (fast_seed 0) fixed_seeds))
+unfolding finish fold hash_short write
+cuts-count same = absurd omega

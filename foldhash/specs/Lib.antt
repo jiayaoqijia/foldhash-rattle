@@ -1,0 +1,230 @@
+-- Copyright 2026 The foldhash-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The hash foldhash, as the Rust crate foldhash 0.2.0 defines it for x86-64.
+--
+-- No standard and no paper defines this hash, so this is the crate's own definition, taken from its source and the
+-- comments there (`src/lib.rs`, `src/fast.rs`, `src/quality.rs`, `src/seed.rs`). It says what number comes out. It
+-- says nothing on how good the hash is.
+
+pub mod Lemmas
+
+from Prim.Native.Nat use bit_or, bit_xor, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use of_little_endian
+pub from RattleIntegers.Integer use modulo
+from native.Bool use leb, ltb
+from native.List use drop, get_or, length, take
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+
+-- ---- Numbers
+
+-- "Arbitrary constants with high entropy. Hexadecimal digits of pi were used."
+abbrev pub arbitrary0 : ℕ
+arbitrary0 = 0x243f6a8885a308d3
+
+abbrev pub arbitrary3 : ℕ
+arbitrary3 = 0x082efa98ec4e6c89
+
+abbrev pub arbitrary4 : ℕ
+arbitrary4 = 0x452821e638d01377
+
+abbrev pub arbitrary5 : ℕ
+arbitrary5 = 0xbe5466cf34e90c6c
+
+-- The six words that `FixedState` shares: `ARBITRARY6` to `ARBITRARY11`
+abbrev pub fixed_seeds : List ℕ
+fixed_seeds =
+    [ 0xc0ac29b7c97c50dd, 0x3f84d5b5b5470917, 0x9216d5d98979fb1b, 0xd1310ba698dfb5ac, 0x2ffd72dbd01adfb7,
+      0xb8e1afed6a267e96 ]
+
+-- The folded multiply: the product of two words has 128 bits, and its halves are joined by xor.
+unfoldable pub fold : (x y : ℕ) → ℕ
+fold x y = bit_xor (x * y % 2 ^ 64) (x * y / 2 ^ 64)
+
+-- A word of 64 bits, rotated to the right. Only `amount % 64` counts.
+abbrev pub rotate : (x amount : ℕ) → ℕ
+rotate x amount = (x * 2 ^ (64 - amount % 64) + x / 2 ^ (amount % 64)) % 2 ^ 64
+
+-- The sum of two words, as a word
+abbrev pub add : (x y : ℕ) → ℕ
+add x y = (x + y) % 2 ^ 64
+
+-- The number that `count` bytes make, from the byte `at` on, the lowest first
+abbrev pub word : (count at : ℕ) (bytes : List ℕ) → ℕ
+word count at bytes = of_little_endian (take count (drop at bytes))
+
+-- One of the six shared words
+abbrev pub seed : (k : ℕ) (seeds : List ℕ) → ℕ
+seed k seeds = get_or seeds k 0
+
+-- ---- The shared words from one number: `SharedSeed::from_u64`
+
+-- Three folded multiplies by `ARBITRARY5`
+abbrev pub stir : ℕ → ℕ
+stir x = fold (fold (fold x arbitrary5) arbitrary5) arbitrary5
+
+-- Bits 0, 31 and 63, which every shared word has set
+abbrev pub forced_ones : ℕ
+forced_ones = 2 ^ 63 + 2 ^ 31 + 1
+
+-- Each word is the one before it, stirred again. The forced bits are set afterwards, and don't go on to the next.
+unfoldable pub seeds_from : (count x : ℕ) → List ℕ
+seeds_from zero _ = []
+seeds_from (suc n) x = bit_or (stir x) forced_ones ∷ seeds_from n (stir x)
+
+abbrev pub shared_seed : ℕ → List ℕ
+shared_seed = seeds_from 6
+
+-- ---- Byte strings of up to 16 bytes
+
+-- The two words of a short string. They may overlap. From 8 bytes on, these are the first 8 and the last 8. From 4
+-- on, the first 4 and the last 4. Below that, the first byte, and the last one above the middle one.
+abbrev pub ends : (bytes : List ℕ) → ℕ × ℕ
+ends bytes =
+    let len = length bytes in
+    cond (leb 8 len) (word 8 0 bytes, word 8 (len - 8) bytes) (
+      cond (leb 4 len) (word 4 0 bytes, word 4 (len - 4) bytes) (
+        cond (leb 1 len) (word 1 0 bytes, word 1 (len - 1) bytes * 2 ^ 8 + word 1 (len / 2) bytes)
+          (0, 0)))
+
+unfoldable pub hash_short : (bytes : List ℕ) (accumulator : ℕ) (seeds : List ℕ) → ℕ
+hash_short bytes accumulator seeds =
+    let last = ends bytes in
+    fold (bit_xor accumulator last.0) (bit_xor (seed 1 seeds) last.1)
+
+-- ---- Byte strings of more than 16 bytes
+
+-- What a lane becomes when it takes in the words at `a` and at `b`
+abbrev pub mix : (bytes : List ℕ) (key a b lane : ℕ) → ℕ
+mix bytes key a b lane = fold (bit_xor (word 8 a bytes) lane) (bit_xor (word 8 b bytes) key)
+
+-- A lane after `n` blocks of `stride` bytes. From each block it takes the word at `at`, and the word half a block on.
+unfoldable pub lane : (stride at n : ℕ) (bytes : List ℕ) (key start : ℕ) → ℕ
+lane stride at zero bytes key start = start
+lane stride at (suc n) bytes key start =
+    mix bytes key (at + stride * n) (at + stride * n + stride / 2) (lane stride at n bytes key start)
+
+-- A lane over the bytes that are left, for `n` steps. Step `k` takes the word 16 * k bytes after `at`, and the word
+-- 16 * (k + 1) bytes before `end`. These words overlap when few bytes are left.
+unfoldable pub closing : (at end n : ℕ) (bytes : List ℕ) (key start : ℕ) → ℕ
+closing at end zero bytes key start = start
+closing at end (suc n) bytes key start =
+    mix bytes key (at + 16 * n) (end - 16 * suc n) (closing at end n bytes key start)
+
+-- How many blocks of 96 bytes go to six lanes: one, and then more while more than 256 bytes are left. None if there
+-- are no more than 256 bytes.
+abbrev pub wide_blocks : (len : ℕ) → ℕ
+wide_blocks len = (len - 161) / 96
+
+-- How many blocks of 64 bytes go to four lanes, of the `left` bytes after the wide blocks: one, and then more while
+-- more than 128 bytes are left. None if there are no more than 128 bytes.
+abbrev pub narrow_blocks : (left : ℕ) → ℕ
+narrow_blocks left = (left - 65) / 64
+
+-- Where the bytes start that are left after all blocks
+abbrev pub rest : (len : ℕ) → ℕ
+rest len = 96 * wide_blocks len + 64 * narrow_blocks (len - 96 * wide_blocks len)
+
+-- Lanes 0 to 3 after the wide blocks. Lane 0 starts as the accumulator, and lane `k` as the accumulator plus the
+-- shared word `k`. Lanes 4 and 5 exist only above 256 bytes, and are joined to lanes 0 and 1 after the wide blocks.
+unfoldable pub wide : (bytes : List ℕ) (accumulator : ℕ) (seeds : List ℕ) → ℕ × ℕ × ℕ × ℕ
+wide bytes accumulator seeds =
+    let len = length bytes in
+    let start : ℕ → ℕ = λ k. add accumulator (seed k seeds) in
+    let six : ℕ → ℕ → ℕ = λ k. lane 96 (8 * k) (wide_blocks len) bytes (seed 0 seeds) in
+    cond (ltb 256 len)
+      (bit_xor (six 0 accumulator) (six 4 (start 4)), bit_xor (six 1 (start 1)) (six 5 (start 5)), six 2 (start 2),
+        six 3 (start 3))
+      (accumulator, start 1, start 2, start 3)
+
+-- Lanes 0 and 1 after the narrow blocks. Lanes 2 and 3 exist only above 128 bytes, and are joined to lanes 0 and 1
+-- after the narrow blocks.
+unfoldable pub narrow : (bytes : List ℕ) (accumulator : ℕ) (seeds : List ℕ) → ℕ × ℕ
+narrow bytes accumulator seeds =
+    let len = length bytes in
+    let from = 96 * wide_blocks len in
+    let before = wide bytes accumulator seeds in
+    let four : ℕ → ℕ → ℕ = λ k. lane 64 (from + 8 * k) (narrow_blocks (len - from)) bytes (seed 0 seeds) in
+    cond (ltb 128 len)
+      (bit_xor (four 0 before.0) (four 2 before.2), bit_xor (four 1 before.1) (four 3 before.3))
+      (before.0, before.1)
+
+-- Lanes 0 and 1 then take the bytes from `from` on, 16 from each side at a time: once, and once more for each 32
+-- bytes that there are, up to four times. The result is the two lanes, joined by xor.
+unfoldable pub close : (bytes : List ℕ) (key from lane0 lane1 : ℕ) → ℕ
+close bytes key from lane0 lane1 =
+    let len = length bytes in
+    let steps = min 4 ((len - from) / 32 + 1) in
+    bit_xor (closing from len steps bytes key lane0) (closing (from + 8) (len + 8) steps bytes key lane1)
+
+unfoldable pub hash_long : (bytes : List ℕ) (accumulator : ℕ) (seeds : List ℕ) → ℕ
+hash_long bytes accumulator seeds =
+    let before = narrow bytes accumulator seeds in
+    close bytes (seed 0 seeds) (rest (length bytes)) before.0 before.1
+
+-- ---- The hasher
+
+-- What a hasher holds: the accumulator, the sponge that collects integers, the number of bits in the sponge, and the
+-- six shared words.
+pub record Hasher : Type 0 where
+  pub accumulator : ℕ
+  pub sponge : ℕ
+  pub sponge_len : ℕ
+  pub seeds : List ℕ
+
+-- `FoldHasher::with_seed`
+abbrev pub new : (per_hasher_seed : ℕ) (seeds : List ℕ) → Hasher
+new per_hasher_seed seeds = record { accumulator = per_hasher_seed; sponge = 0; sponge_len = 0; seeds = seeds }
+
+-- A number of 128 bits goes into the accumulator: its low half with the accumulator, its high half with the shared
+-- word 0.
+abbrev pub absorb : (number accumulator : ℕ) (seeds : List ℕ) → ℕ
+absorb number accumulator seeds =
+    fold (bit_xor (number % 2 ^ 64) accumulator) (bit_xor (number / 2 ^ 64) (seed 0 seeds))
+
+-- All but the shared words, which no write changes
+abbrev pub parts : Hasher → ℕ × ℕ × ℕ
+parts h = (h.accumulator, h.sponge, h.sponge_len)
+
+-- `write`: the accumulator is rotated by the length, and then takes the bytes. The sponge stays as it is.
+unfoldable pub write : (bytes : List ℕ) → Hasher → Hasher
+write bytes h =
+    let turned = rotate h.accumulator (length bytes) in
+    record h {
+      accumulator =
+        cond (leb (length bytes) 16) (hash_short bytes turned h.seeds) (hash_long bytes turned h.seeds);
+    }
+
+-- `write_u8` to `write_u64` and `write_usize`: an integer of `bits` bits goes on top of the sponge. If the sponge has
+-- no room for it, the sponge first goes into the accumulator, and then holds just the integer.
+unfoldable pub write_bits : (bits number : ℕ) → Hasher → Hasher
+write_bits bits number h =
+    cond (ltb 128 (h.sponge_len + bits))
+      (record h { accumulator = absorb h.sponge h.accumulator h.seeds; sponge = number; sponge_len = bits })
+      (record h {
+        sponge = bit_or h.sponge (number * 2 ^ h.sponge_len % 2 ^ 128);
+        sponge_len = h.sponge_len + bits;
+      })
+
+-- `write_u128`: straight into the accumulator. The sponge stays as it is.
+abbrev pub write_wide : (number : ℕ) → Hasher → Hasher
+write_wide number h = record h { accumulator = absorb number h.accumulator h.seeds }
+
+-- `finish` of the fast hasher: what is in the sponge goes into the accumulator, if there is anything.
+unfoldable pub finish : Hasher → ℕ
+finish h = cond (ltb 0 h.sponge_len) (absorb h.sponge h.accumulator h.seeds) h.accumulator
+
+-- `finish` of the quality hasher: one more folded multiply
+abbrev pub finish_quality : Hasher → ℕ
+finish_quality h = fold (finish h) arbitrary0
+
+-- ---- What makes the hashers
+
+-- The accumulator that a hasher of `fast::FixedState::with_seed` and `fast::SeedableRandomState::with_seed` starts with
+abbrev pub fast_seed : ℕ → ℕ
+fast_seed per_hasher_seed = bit_xor per_hasher_seed arbitrary3
+
+-- The same for `quality`: the seed goes through one folded multiply first.
+abbrev pub quality_seed : ℕ → ℕ
+quality_seed per_hasher_seed = fast_seed (fold per_hasher_seed arbitrary4)

@@ -1,0 +1,327 @@
+-- Copyright 2026 The foldhash-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers to the goals that the default tactic leaves.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Examples
+pub mod Pieces
+
+from Prim.Native.Nat use bit_xor, min, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.foldhash.crate.needs use
+    bytes-byte-returns-goal, bytes-close-returns-goal, bytes-folded_multiply-returns-goal,
+    bytes-hash_blocks-narrow-init-goal, bytes-hash_blocks-narrow-preserved-goal, bytes-hash_blocks-prove-goal,
+    bytes-hash_blocks-returns-goal, bytes-hash_blocks-wide-init-goal, bytes-hash_blocks-wide-preserved-goal,
+    bytes-hash_bytes_short-returns-goal, bytes-hash_medium-returns-goal, bytes-short_ends-returns-goal,
+    fast-impl-FoldHasher-a-finish-returns-goal, fast-impl-FoldHasher-a-write-returns-goal,
+    fast-impl-FoldHasher-a-write_num-returns-goal, fast-impl-FoldHasher-a-write_u128-returns-goal,
+    seed-impl-SharedSeed-from_u64-returns-goal
+from Rattle.foldhash.crate.proofs.Pieces use
+    absorbed, byte_above, close_by, closing_first, closing_more, ends_few, ends_long, ends_middle, ends_none, finish_none,
+    finish_some, halves, hasher, lane_none, lane_step, long_by, narrow_no, narrow_yes, one_byte, pushed_full,
+    pushed_room, same_hasher, seed_is, short_by, six_seeds, start_is, wide_no, wide_yes, wrote_long, wrote_short
+from Rattle.foldhash.specs use
+    Hasher, close, closing, finish, wide_blocks, write, write_bits, write_wide
+from native.List use length
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+-- ---- Words
+
+pub bytes-folded_multiply-returns {𝓁} : bytes-folded_multiply-returns-goal {𝓁}
+bytes-folded_multiply-returns known =
+    halves known.args.x known.args.y known.carrying_mul-low.result.0 known.carrying_mul-low.result.1
+      known.carrying_mul-low.range-field-0 known.carrying_mul-low.ensures.value
+
+pub bytes-byte-returns {𝓁} : bytes-byte-returns-goal {𝓁}
+bytes-byte-returns known =
+    (one_byte known.args.bytes.now known.args.at known.element-bytes.value known.element-bytes.is,
+      known.ranges-bytes.value)
+
+-- ---- Short strings
+
+pub bytes-short_ends-returns {𝓁} : bytes-short_ends-returns-goal {𝓁}
+bytes-short_ends-returns known =
+    let bytes = known.args.bytes.now in
+    let len = known.len-len.result in
+    let is_len = known.len-len.ensures.value in
+    elim known.if-len-ge8.branch [
+    | inl long ↦
+      long.value-is
+      ∙ ends_long bytes len long.load.result long.load-then-len-ge8.result is_len long.if-len-ge8.is
+          long.load.ensures.value long.load-then-len-ge8.ensures.value
+    | inr short ↦
+      short.value-is
+      ∙ elim short.if-len-ge4.branch [
+        | inl middle ↦
+          middle.value-is
+          ∙ ends_middle bytes len middle.load_short.result middle.load_short-then-len-ge4.result is_len
+              short.if-len-ge8.is middle.if-len-ge4.is middle.load_short.ensures.value
+              middle.load_short-then-len-ge4.ensures.value
+        | inr few ↦
+          few.value-is
+          ∙ elim few.if-len-gt0.branch [
+            | inl some' ↦
+              some'.value-is
+              ∙ ends_few bytes len some'.byte.result _ is_len few.if-len-ge4.is some'.if-len-gt0.is
+                  some'.byte.ensures.value.0
+                  (byte_above some'.byte-then-len-gt0.result some'.byte-then-len-gt0-2.result
+                      some'.byte-then-len-gt0.ensures.value.1 some'.byte-then-len-gt0-2.ensures.value.1
+                    ∙ λ i. some'.byte-then-len-gt0.ensures.value.0 i * 2 ^ 8
+                        + some'.byte-then-len-gt0-2.ensures.value.0 i)
+            | inr none' ↦ none'.value-is ∙ ends_none bytes len is_len none'.if-len-gt0.is
+            ]
+        ]
+    ]
+
+pub bytes-hash_bytes_short-returns {𝓁} : bytes-hash_bytes_short-returns-goal {𝓁}
+bytes-hash_bytes_short-returns known =
+    short_by known.args.bytes.now known.args.accumulator known.element-seeds.value known.folded_multiply.result
+      known.args.seeds.now known.short_ends-first.result known.short_ends-first.ensures.value known.element-seeds.is
+      known.folded_multiply.ensures.value
+
+-- ---- Long strings
+
+pub bytes-close-returns {𝓁} : bytes-close-returns-goal {𝓁}
+bytes-close-returns known =
+    let bytes = known.args.bytes.now in
+    let len = known.len-len.result in
+    let key = known.args.key in
+    let from = known.args.at in
+    let s0 = known.args.lane0 in
+    let s1 = known.args.lane1 in
+    let is_len = known.len-len.ensures.value in
+    let left = known.left.is in
+    let long = known.requires in
+    let done : (steps r0 r1 : ℕ)
+        → steps ≡ min 4 ((len - from) / 32 + 1)
+        → r0 ≡ closing from len steps bytes key s0
+        → r1 ≡ closing (from + 8) (len + 8) steps bytes key s1
+        → bit_xor r0 r1 ≡ close bytes key from s0 s1 =
+      λ steps r0 r1. close_by bytes key from len steps s0 s1 r0 r1 is_len in
+    let a1 = closing_first from len _ _ bytes key s0 _ refl refl known.mixed-s0.ensures.value in
+    let b1 = closing_first (from + 8) (len + 8) _ _ bytes key s1 _ refl (omega (long, is_len))
+        known.mixed-s1.ensures.value in
+    elim known.if-left-ge32.branch [
+    | inl two ↦
+      let a2 = closing_more from len 1 _ _ bytes key s0 _ _ omega omega a1
+          two.mixed-s0-then-left-ge32.ensures.value in
+      let b2 = closing_more (from + 8) (len + 8) 1 _ _ bytes key s1 _ _ omega (omega (left, two.if-left-ge32.is)) b1
+          two.mixed-s1-then-left-ge32.ensures.value in
+      elim two.if-left-ge64.branch [
+      | inl three ↦
+        let a3 = closing_more from len 2 _ _ bytes key s0 _ _ omega omega a2
+            three.mixed-s0-then-left-ge64.ensures.value in
+        let b3 = closing_more (from + 8) (len + 8) 2 _ _ bytes key s1 _ _ omega (omega (left, three.if-left-ge64.is))
+            b2 three.mixed-s1-then-left-ge64.ensures.value in
+        elim three.if-left-ge96.branch [
+        | inl four ↦
+          let a4 = closing_more from len 3 _ _ bytes key s0 _ _ omega omega a3
+              four.mixed-s0-then-left-ge96.ensures.value in
+          let b4 = closing_more (from + 8) (len + 8) 3 _ _ bytes key s1 _ _ omega
+              (omega (left, four.if-left-ge96.is)) b3 four.mixed-s1-then-left-ge96.ensures.value in
+          done 4 _ _ (omega (left, four.if-left-ge96.is)) (two.s0-is ∙ three.s0-is ∙ four.s0-is ∙ a4)
+            (two.s1-is ∙ three.s1-is ∙ four.s1-is ∙ b4)
+        | inr four ↦
+          done 3 _ _ (omega (left, three.if-left-ge64.is, four.if-left-ge96.is))
+            (two.s0-is ∙ three.s0-is ∙ four.s0-is ∙ a3) (two.s1-is ∙ three.s1-is ∙ four.s1-is ∙ b3)
+        ]
+      | inr three ↦
+        done 2 _ _ (omega (left, two.if-left-ge32.is, three.if-left-ge64.is)) (two.s0-is ∙ three.s0-is ∙ a2)
+          (two.s1-is ∙ three.s1-is ∙ b2)
+      ]
+    | inr two ↦ done 1 _ _ (omega (left, two.if-left-ge32.is)) (two.s0-is ∙ a1) (two.s1-is ∙ b1)
+    ]
+
+pub bytes-hash_blocks-wide-init {𝓁} : bytes-hash_blocks-wide-init-goal {𝓁}
+bytes-hash_blocks-wide-init known =
+    let bytes = known.args.bytes.now in
+    let key = known.element-seeds.value in
+    (refl, omega (known.if-len-gt256.is, known.len-len.ensures.value),
+      lane_none 96 0 _ bytes key _ refl, lane_none 96 8 _ bytes key _ refl, lane_none 96 16 _ bytes key _ refl,
+      lane_none 96 24 _ bytes key _ refl, lane_none 96 32 _ bytes key _ refl, lane_none 96 40 _ bytes key _ refl)
+
+pub bytes-hash_blocks-wide-preserved {𝓁} : bytes-hash_blocks-wide-preserved-goal {𝓁}
+bytes-hash_blocks-wide-preserved known =
+    let bytes = known.args.bytes.now in
+    let key = known.element-seeds.value in
+    let before = known.wide.invariant in
+    let at = known.wide.at in
+    let next = known.at.is in
+    let count : known.at.result / 96 ≡ suc (at / 96) = omega (before.0, next) in
+    (omega (before.0, next),
+      omega (next, known.wide-test.is, known.len-len.ensures.value),
+      lane_step 96 0 (at / 96) _ _ _ bytes key _ _ _ count (omega before.0) (omega before.0) before.2
+        known.mixed-s0.ensures.value,
+      lane_step 96 8 (at / 96) _ _ _ bytes key _ _ _ count (omega before.0) (omega before.0) before.3
+        known.mixed-s1.ensures.value,
+      lane_step 96 16 (at / 96) _ _ _ bytes key _ _ _ count (omega before.0) (omega before.0) before.4
+        known.mixed-s2.ensures.value,
+      lane_step 96 24 (at / 96) _ _ _ bytes key _ _ _ count (omega before.0) (omega before.0) before.5
+        known.mixed-s3.ensures.value,
+      lane_step 96 32 (at / 96) _ _ _ bytes key _ _ _ count (omega before.0) (omega before.0) before.6
+        known.mixed-s4.ensures.value,
+      lane_step 96 40 (at / 96) _ _ _ bytes key _ _ _ count (omega before.0) (omega before.0) before.7
+        known.mixed-s5.ensures.value)
+
+-- After the wide blocks: where they end, and what lanes 0 to 3 are
+pub bytes-hash_blocks-prove {𝓁} : bytes-hash_blocks-prove-goal {𝓁}
+bytes-hash_blocks-prove known =
+    let bytes = known.args.bytes.now in
+    let seeds = known.args.seeds.now in
+    let accumulator = known.args.accumulator in
+    let is_len = known.len-len.ensures.value in
+    let is_key = seed_is seeds 0 _ known.element-seeds.is in
+    let is_1 = start_is seeds 1 _ accumulator _ known.element-seeds-2.is known.wrapping_add-s1.ensures.value in
+    let is_2 = start_is seeds 2 _ accumulator _ known.element-seeds-3.is known.wrapping_add-s2.ensures.value in
+    let is_3 = start_is seeds 3 _ accumulator _ known.element-seeds-4.is known.wrapping_add-s3.ensures.value in
+    elim known.if-len-gt256.branch [
+    | inl way ↦
+      let kept = way.wide.invariant in
+      let at = way.wide.at in
+      let count : at / 96 ≡ wide_blocks (length bytes) = omega (kept.0, kept.1, way.wide-test.is, is_len) in
+      (way.at-is ∙ omega (kept.0, kept.1, way.wide-test.is, is_len),
+        (λ i. (way.s0-is i, way.s1-is i, way.s2-is i, way.s3-is i))
+        ∙ wide_yes bytes accumulator seeds (at / 96) _ _ _ _ _ _ _ _ _ _ _ _ _ _
+            (omega (way.if-len-gt256.is, is_len)) count is_key is_1 is_2 is_3
+            (start_is seeds 4 _ accumulator _ way.element-seeds-5.is way.wrapping_add-s4.ensures.value)
+            (start_is seeds 5 _ accumulator _ way.element-seeds-6.is way.wrapping_add-s5.ensures.value)
+            kept.2 kept.3 kept.4 kept.5 kept.6 kept.7 way.s0.is way.s1.is)
+    | inr way ↦
+      (way.at-is ∙ omega (way.if-len-gt256.is, is_len),
+        (λ i. (way.s0-is i, way.s1-is i, way.s2-is i, way.s3-is i))
+        ∙ wide_no bytes accumulator seeds _ _ _ (omega (way.if-len-gt256.is, is_len)) is_1 is_2 is_3)
+    ]
+
+pub bytes-hash_blocks-narrow-init {𝓁} : bytes-hash_blocks-narrow-init-goal {𝓁}
+bytes-hash_blocks-narrow-init known =
+    let bytes = known.args.bytes.now in
+    let key = known.element-seeds.value in
+    let from = known.if-len-gt256.at in
+    (omega, omega, omega (known.prove.0, known.requires, known.len-len.ensures.value),
+      lane_none 64 from _ bytes key _ omega, lane_none 64 (from + 8) _ bytes key _ omega,
+      lane_none 64 (from + 16) _ bytes key _ omega, lane_none 64 (from + 24) _ bytes key _ omega)
+
+pub bytes-hash_blocks-narrow-preserved {𝓁} : bytes-hash_blocks-narrow-preserved-goal {𝓁}
+bytes-hash_blocks-narrow-preserved known =
+    let bytes = known.args.bytes.now in
+    let key = known.element-seeds.value in
+    let before = known.narrow.invariant in
+    let from = known.if-len-gt256.at in
+    let at = known.narrow.at in
+    let next = known.at.is in
+    let n = (at - from) / 64 in
+    let count : (known.at.result - from) / 64 ≡ suc n = omega (before.0, before.1, next) in
+    (omega (before.0, before.1, next),
+      omega (before.1, next),
+      omega (next, known.narrow-test.is, known.len-len.ensures.value),
+      lane_step 64 from n _ _ _ bytes key _ _ _ count (omega (before.0, before.1)) (omega (before.0, before.1))
+        before.3 known.mixed-s0-2.ensures.value,
+      lane_step 64 (from + 8) n _ _ _ bytes key _ _ _ count (omega (before.0, before.1))
+        (omega (before.0, before.1)) before.4 known.mixed-s1-2.ensures.value,
+      lane_step 64 (from + 16) n _ _ _ bytes key _ _ _ count (omega (before.0, before.1))
+        (omega (before.0, before.1)) before.5 known.mixed-s2-2.ensures.value,
+      lane_step 64 (from + 24) n _ _ _ bytes key _ _ _ count (omega (before.0, before.1))
+        (omega (before.0, before.1)) before.6 known.mixed-s3-2.ensures.value)
+
+pub bytes-hash_blocks-returns {𝓁} : bytes-hash_blocks-returns-goal {𝓁}
+bytes-hash_blocks-returns known =
+    let bytes = known.args.bytes.now in
+    let seeds = known.args.seeds.now in
+    let accumulator = known.args.accumulator in
+    let is_len = known.len-len.ensures.value in
+    let is_key = seed_is seeds 0 _ known.element-seeds.is in
+    let kept = known.narrow.invariant in
+    let from = known.if-len-gt256.at in
+    let at = known.narrow.at in
+    let is_from : from ≡ 96 * wide_blocks (length bytes) = known.prove.0 ∙ ap (λ it. 96 * wide_blocks it) is_len in
+    long_by bytes accumulator seeds _ at _ _ _
+      (omega (kept.0, kept.1, kept.2, known.narrow-test.is, is_len, is_from)) is_key
+      (narrow_yes bytes accumulator seeds from ((at - from) / 64) _ _ _ _ _ _ _ _ known.requires is_from
+        (omega (kept.0, kept.1, kept.2, known.narrow-test.is, is_len)) is_key known.prove.1 kept.3 kept.4 kept.5
+        kept.6 refl refl)
+      known.close.ensures.value
+
+pub bytes-hash_medium-returns {𝓁} : bytes-hash_medium-returns-goal {𝓁}
+bytes-hash_medium-returns known =
+    let bytes = known.args.bytes.now in
+    let seeds = known.args.seeds.now in
+    let accumulator = known.args.accumulator in
+    long_by bytes accumulator seeds _ 0 _ _ _ (omega known.requires.1) (seed_is seeds 0 _ known.element-seeds-2.is)
+      (narrow_no bytes accumulator seeds _ known.requires.1
+        (start_is seeds 1 _ accumulator _ known.element-seeds.is known.wrapping_add.ensures.value))
+      known.close.ensures.value
+
+-- ---- The shared words
+
+pub seed-impl-SharedSeed-from_u64-returns {𝓁} : seed-impl-SharedSeed-from_u64-returns-goal {𝓁}
+seed-impl-SharedSeed-from_u64-returns known =
+    six_seeds known.args.seed _ _ _ _ _ _ known.stir-seed_a.ensures.value known.stir-seed_b.ensures.value
+      known.stir-seed_c.ensures.value known.stir-seed_d.ensures.value known.stir-seed_e.ensures.value
+      known.stir-seed_f.ensures.value
+
+-- ---- The hasher
+
+pub fast-impl-FoldHasher-a-write_num-returns {𝓁} : fast-impl-FoldHasher-a-write_num-returns-goal {𝓁}
+fast-impl-FoldHasher-a-write_num-returns known =
+    let f = known.fields_of-self in
+    let h : Hasher = hasher f.accumulator f.sponge f.sponge_len f.seeds.now in
+    known.end-self
+    ∙ elim known.if-sponge_len-gt128.branch [
+      | inl way ↦
+        same_hasher way.self-accumulator-is way.self-sponge-is way.self-sponge_len-is
+        ∙ pushed_full known.args.bits known.args.x _ h way.if-sponge_len-gt128.is
+            (absorbed f.sponge f.accumulator _ _ _ _ f.seeds.now way.lo.is way.hi.is way.element-self-seeds.is
+              way.folded_multiply-accumulator.ensures.value)
+      | inr way ↦
+        same_hasher way.self-accumulator-is way.self-sponge-is way.self-sponge_len-is
+        ∙ pushed_room known.args.bits known.args.x h way.if-sponge_len-gt128.is
+      ]
+    ∙ ap (write_bits known.args.bits known.args.x) (sym f.is)
+
+pub fast-impl-FoldHasher-a-write-returns {𝓁} : fast-impl-FoldHasher-a-write-returns-goal {𝓁}
+fast-impl-FoldHasher-a-write-returns known =
+    let f = known.fields_of-self in
+    let h : Hasher = hasher f.accumulator f.sponge f.sponge_len f.seeds.now in
+    let bytes = known.args.bytes.now in
+    let is_len = known.len-len.ensures.value in
+    let turned = known.rotate_right-accumulator.ensures.value in
+    known.end-self
+    ∙ elim known.if-len-le16.branch [
+      | inl way ↦
+        same_hasher way.self-accumulator-is refl refl
+        ∙ wrote_short bytes h _ _ _ is_len turned way.if-len-le16.is way.hash_bytes_short-accumulator.ensures.value
+      | inr way ↦
+        same_hasher way.self-accumulator-is refl refl
+        ∙ wrote_long bytes h _ _ _ is_len turned way.if-len-le16.is way.hash_bytes_long-accumulator.ensures.value
+      ]
+    ∙ ap (write bytes) (sym f.is)
+
+pub fast-impl-FoldHasher-a-write_u128-returns {𝓁} : fast-impl-FoldHasher-a-write_u128-returns-goal {𝓁}
+fast-impl-FoldHasher-a-write_u128-returns known =
+    let f = known.fields_of-self in
+    known.end-self
+    ∙ same_hasher
+        (absorbed known.args.i f.accumulator _ _ _ _ f.seeds.now known.lo.is known.hi.is known.element-self-seeds.is
+          known.folded_multiply-accumulator.ensures.value)
+        refl refl
+    ∙ ap (write_wide known.args.i) (sym f.is)
+
+pub fast-impl-FoldHasher-a-finish-returns {𝓁} : fast-impl-FoldHasher-a-finish-returns-goal {𝓁}
+fast-impl-FoldHasher-a-finish-returns known =
+    let f = known.fields_of-self in
+    let h : Hasher = hasher f.accumulator f.sponge f.sponge_len f.seeds.now in
+    elim known.if-sponge_len-gt0.branch [
+    | inl way ↦
+      way.value-is
+      ∙ finish_some h _ way.if-sponge_len-gt0.is
+          (absorbed f.sponge f.accumulator _ _ _ _ f.seeds.now way.lo.is way.hi.is way.element-self-seeds.is
+            way.folded_multiply.ensures.value)
+    | inr way ↦ finish_none h _ way.if-sponge_len-gt0.is way.value-is
+    ]
+    ∙ ap finish (sym f.is)

@@ -1,0 +1,89 @@
+// Copyright 2026 The foldhash-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Hashes a record, a number and a hasher's own seed, uses a map, and proves something about each hash.
+
+#![targets("x86_64-linux")]
+
+use foldhash::SharedSeed;
+use foldhash::fast::{FixedState, FoldHasher};
+use foldhash::quality;
+use std::collections::HashMap;
+
+ghost {
+    from Rattle.foldhash.specs use
+        fast_seed, finish, finish_quality, fixed_seeds, fold, new, quality_seed, seed, write, write_bits
+};
+
+/// The hash of a number and a name. The contract says which number it is.
+#[total]
+pub fn of_record(id: u32, name: &[u8]) -> u64
+    ensures { result ≡ finish (write name.now (write_bits 32 id (new (fast_seed 0) fixed_seeds))) }
+{
+    let mut hasher = FixedState::default().build_hasher();
+    hasher.write_u32(id);
+    hasher.write(name);
+    hasher.finish()
+}
+
+/// The same record with the hasher that is made for quality, and a seed.
+#[total]
+pub fn of_record_carefully(per_hasher_seed: u64, id: u32, name: &[u8]) -> u64
+    ensures {
+        result ≡ finish_quality (write name.now (write_bits 32 id (new (quality_seed per_hasher_seed) fixed_seeds)))
+    }
+{
+    let mut hasher = quality::FixedState::with_seed(per_hasher_seed).build_hasher();
+    hasher.write_u32(id);
+    hasher.write(name);
+    hasher.finish()
+}
+
+/// The hash of one number. The contract says that it's one folded multiply, which a lemma of the library gives.
+#[total]
+pub fn of_number(per_hasher_seed: u64, shared: &SharedSeed, key: u64) -> u64
+    ensures { result ≡ fold (bit_xor key per_hasher_seed) (seed 0 shared.now) }
+{
+    let mut hasher = FoldHasher::with_seed(per_hasher_seed, shared);
+    hasher.write_u64(key);
+    hasher.finish()
+}
+
+/// The hash of a hasher's own seed. The contract says that it is 0, whatever the shared words are: no claim is made
+/// that this hash is hard to predict.
+#[total]
+pub fn of_own_seed(per_hasher_seed: u64, shared: &SharedSeed) -> u64
+    ensures { result ≡ 0 }
+{
+    let mut hasher = FoldHasher::with_seed(per_hasher_seed, shared);
+    hasher.write_u64(per_hasher_seed);
+    hasher.finish()
+}
+
+#[unconfined]
+fn main() {
+    println!("the hash of 7 and \"lamp\" is {:016x}", of_record(7, b"lamp"));
+    println!("with the quality hasher and the seed 1: {:016x}", of_record_carefully(1, 7, b"lamp"));
+    let shared = SharedSeed::from_u64(2026);
+    println!("the hash of 42 with the seed 5 is {:016x}", of_number(5, &shared, 42));
+    assert!(of_own_seed(5, &shared) == 0);
+    println!("the hash of 5 with the seed 5 is {}", of_own_seed(5, &shared));
+
+    // The lines at the top of README.md
+    let mut hasher = FixedState::default().build_hasher();
+    hasher.write_u32(7);
+    hasher.write(b"lamp");
+    assert!(hasher.finish() == 0xa981_af6a_2fd8_9acc);
+
+    let mut careful = quality::FixedState::with_seed(1).build_hasher();
+    careful.write_u32(7);
+    careful.write(b"lamp");
+    assert!(careful.finish() == 0xcb36_466c_2617_d680);
+
+    // The standard library's map works with this hash, but no contract says what a lookup gives.
+    let mut stock: HashMap<u32, u32, FixedState> = HashMap::with_hasher(FixedState::with_seed(3));
+    stock.insert(7, 100);
+    stock.insert(22, 44);
+    assert!(stock[&22] == 44);
+    println!("item 7: {}, item 22: {}", stock[&7], stock[&22]);
+}

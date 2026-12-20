@@ -1,0 +1,117 @@
+-- Copyright 2026 The foldhash-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- That the definition gives the numbers which the Rust crate foldhash 0.2.0 prints (`tests/oracle`, run with
+-- `examples`). The checker computes them. The crate lists no hashes of its own, since it promises none across versions.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌^◌
+from Rattle.foldhash.specs use
+    Hasher, close, closing, fast_seed, finish, finish_quality, fixed_seeds, fold, hash_long, hash_short, lane, narrow, new,
+    quality_seed, seeds_from, shared_seed, wide, write, write_bits, write_wide
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- What `FixedState::default()` builds, and what `quality::FixedState::with_seed(7)` builds
+fast : Hasher
+fast = new (fast_seed 0) fixed_seeds
+
+careful : Hasher
+careful = new (quality_seed 7) fixed_seeds
+
+-- `count` bytes: 3, 10, 17 and so on, modulo 256
+pattern : (count from : ℕ) → List ℕ
+pattern zero _ = []
+pattern (suc n) i = (i * 7 + 3) % 256 ∷ pattern n (suc i)
+
+-- ---- Up to 16 bytes
+
+empty : finish (write [] fast) ≡ 139141943662648621
+unfolding close closing fast careful finish fold hash_long hash_short lane narrow pattern wide write
+empty = refl
+
+-- "a", "hello" and "hello world"
+a : finish (write [ 97 ] fast) ≡ 5590430278988515044
+unfolding close closing fast careful finish fold hash_long hash_short lane narrow pattern wide write
+a = refl
+
+hello : finish (write [ 104, 101, 108, 108, 111 ] fast) ≡ 2784080265892256596
+unfolding close closing fast careful finish fold hash_long hash_short lane narrow pattern wide write
+hello = refl
+
+hello_world : finish (write [ 104, 101, 108, 108, 111, 32, 119, 111, 114, 108, 100 ] fast) ≡ 17158323808977052568
+unfolding close closing fast careful finish fold hash_long hash_short lane narrow pattern wide write
+hello_world = refl
+
+sixteen : finish (write (pattern 16 0) fast) ≡ 12077872236124592897
+unfolding close closing fast careful finish fold hash_long hash_short lane narrow pattern wide write
+sixteen = refl
+
+-- ---- More than 16 bytes: no blocks, narrow blocks, and wide blocks
+
+seventeen : finish (write (pattern 17 0) fast) ≡ 4745323511044631755
+unfolding close closing fast careful finish fold hash_long hash_short lane narrow pattern wide write
+seventeen = refl
+
+forty : finish (write (pattern 40 0) fast) ≡ 16590667606908084318
+unfolding close closing fast careful finish fold hash_long hash_short lane narrow pattern wide write
+forty = refl
+
+hundred : finish (write (pattern 100 0) fast) ≡ 9771839553302391558
+unfolding close closing fast careful finish fold hash_long hash_short lane narrow pattern wide write
+hundred = refl
+
+one_narrow_block : finish (write (pattern 129 0) fast) ≡ 12589325719613939523
+unfolding close closing fast careful finish fold hash_long hash_short lane narrow pattern wide write
+one_narrow_block = refl
+
+two_narrow_blocks : finish (write (pattern 200 0) fast) ≡ 4744763127702923624
+unfolding close closing fast careful finish fold hash_long hash_short lane narrow pattern wide write
+two_narrow_blocks = refl
+
+one_wide_block : finish (write (pattern 257 0) fast) ≡ 7819272663726991541
+unfolding close closing fast careful finish fold hash_long hash_short lane narrow pattern wide write
+one_wide_block = refl
+
+wide_and_narrow : finish (write (pattern 300 0) fast) ≡ 2377399525052602196
+unfolding close closing fast careful finish fold hash_long hash_short lane narrow pattern wide write
+wide_and_narrow = refl
+
+two_wide_blocks : finish (write (pattern 400 0) fast) ≡ 11529740974653928296
+unfolding close closing fast careful finish fold hash_long hash_short lane narrow pattern wide write
+two_wide_blocks = refl
+
+-- ---- The quality hasher, with a seed of 7
+
+careful-16 : finish_quality (write (pattern 16 0) careful) ≡ 10391613869267840484
+unfolding close closing fast careful finish fold hash_long hash_short lane narrow pattern wide write
+careful-16 = refl
+
+careful-17 : finish_quality (write (pattern 17 0) careful) ≡ 2006564999644082927
+unfolding close closing fast careful finish fold hash_long hash_short lane narrow pattern wide write
+careful-17 = refl
+
+careful-129 : finish_quality (write (pattern 129 0) careful) ≡ 6495113300962924069
+unfolding close closing fast careful finish fold hash_long hash_short lane narrow pattern wide write
+careful-129 = refl
+
+careful-300 : finish_quality (write (pattern 300 0) careful) ≡ 8184752416672832493
+unfolding close closing fast careful finish fold hash_long hash_short lane narrow pattern wide write
+careful-300 = refl
+
+-- ---- Integers
+
+one_u64 : finish (write_bits 64 42 (new (fast_seed 1) fixed_seeds)) ≡ 3237945376564343991
+unfolding finish fold write_bits
+one_u64 = refl
+
+-- A `u32`, a `u8`, a `u16`, two `u64` and a `u128`: the sponge is emptied twice.
+integers : finish (write_wide (6 * 2 ^ 64 + 7) (write_bits 64 5 (write_bits 64 4 (write_bits 16 3 (write_bits 8 2 (write_bits 32 1
+      (new (fast_seed 1) fixed_seeds))))))) ≡ 17346062675186276339
+unfolding finish fold write_bits
+integers = refl
+
+-- ---- Shared words from `SharedSeed::from_u64(1)`
+
+from_one : finish (write_bits 16 9 (write (pattern 300 0) (new 5 (shared_seed 1)))) ≡ 4264916257902997100
+unfolding close closing finish fold hash_long hash_short lane narrow pattern seeds_from wide write write_bits
+from_one = refl

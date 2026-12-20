@@ -1,0 +1,15 @@
+{
+  "name": "foldhash-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use foldhash-rattle, foldhash, a fast hash for hash maps (the crate foldhash 0.2.0) with proofs, for Rattle.",
+  "plugins": [
+    {
+      "name": "foldhash-rattle",
+      "source": "./",
+      "description": "Use foldhash-rattle, foldhash, a fast hash for hash maps (the crate foldhash 0.2.0) with proofs, for Rattle."
+    }
+  ]
+}

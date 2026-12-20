@@ -1,0 +1,342 @@
+// Copyright 2026 The foldhash-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The foldhash that is made for quality: the fast one, with one more folded multiply of the seed and of the result.
+
+use crate::bytes::folded_multiply;
+use crate::fast;
+use crate::seed::SharedSeed;
+use std::hash::{BuildHasher, Hasher};
+use std::marker::Model;
+
+const ARBITRARY0: u64 = 0x243f_6a88_85a3_08d3;
+const ARBITRARY4: u64 = 0x4528_21e6_38d0_1377;
+
+/// A hasher. A contract sees it as `specs.Hasher`, as it sees the fast one. Only `finish` differs.
+#[derive(Clone, Drop)]
+pub struct FoldHasher<'a> {
+    pub(crate) inner: fast::FoldHasher<'a>,
+}
+
+impl<'a> Model for FoldHasher<'a> {
+    ghost Value = { specs.Hasher };
+    ghost FoldHasher = { λ inner. inner };
+}
+
+impl<'a> FoldHasher<'a> {
+    /// A hasher with this seed of its own, and these shared words.
+    #[inline(always)]
+    pub const fn with_seed(per_hasher_seed: u64, shared_seed: &'a SharedSeed) -> FoldHasher<'a>
+        ensures { result ≡ specs.new per_hasher_seed shared_seed.now }
+    {
+        FoldHasher { inner: fast::FoldHasher::with_seed(per_hasher_seed, shared_seed) }
+    }
+
+    #[inline(always)]
+    pub fn write(&mut self, bytes: &[u8])
+        ensures { self.new ≡ specs.write bytes.now self.old }
+    {
+        self.inner.write(bytes);
+    }
+
+    #[inline(always)]
+    pub fn write_u8(&mut self, i: u8)
+        ensures { self.new ≡ specs.write_bits 8 i self.old }
+    {
+        self.inner.write_u8(i);
+    }
+
+    #[inline(always)]
+    pub fn write_u16(&mut self, i: u16)
+        ensures { self.new ≡ specs.write_bits 16 i self.old }
+    {
+        self.inner.write_u16(i);
+    }
+
+    #[inline(always)]
+    pub fn write_u32(&mut self, i: u32)
+        ensures { self.new ≡ specs.write_bits 32 i self.old }
+    {
+        self.inner.write_u32(i);
+    }
+
+    #[inline(always)]
+    pub fn write_u64(&mut self, i: u64)
+        ensures { self.new ≡ specs.write_bits 64 i self.old }
+    {
+        self.inner.write_u64(i);
+    }
+
+    #[inline(always)]
+    pub fn write_u128(&mut self, i: u128)
+        ensures { self.new ≡ specs.write_wide i self.old }
+    {
+        self.inner.write_u128(i);
+    }
+
+    #[inline(always)]
+    pub fn write_usize(&mut self, i: usize)
+        ensures { self.new ≡ specs.write_bits 64 i self.old }
+    {
+        self.inner.write_usize(i);
+    }
+
+    #[inline(always)]
+    pub fn write_i8(&mut self, i: i8)
+        ensures { self.new ≡ specs.write_bits 8 (specs.modulo i (2 ^ 8)) self.old }
+    {
+        self.inner.write_i8(i);
+    }
+
+    #[inline(always)]
+    pub fn write_i16(&mut self, i: i16)
+        ensures { self.new ≡ specs.write_bits 16 (specs.modulo i (2 ^ 16)) self.old }
+    {
+        self.inner.write_i16(i);
+    }
+
+    #[inline(always)]
+    pub fn write_i32(&mut self, i: i32)
+        ensures { self.new ≡ specs.write_bits 32 (specs.modulo i (2 ^ 32)) self.old }
+    {
+        self.inner.write_i32(i);
+    }
+
+    #[inline(always)]
+    pub fn write_i64(&mut self, i: i64)
+        ensures { self.new ≡ specs.write_bits 64 (specs.modulo i (2 ^ 64)) self.old }
+    {
+        self.inner.write_i64(i);
+    }
+
+    #[inline(always)]
+    pub fn write_i128(&mut self, i: i128)
+        ensures { self.new ≡ specs.write_wide (specs.modulo i (2 ^ 128)) self.old }
+    {
+        self.inner.write_i128(i);
+    }
+
+    #[inline(always)]
+    pub fn write_isize(&mut self, i: isize)
+        ensures { self.new ≡ specs.write_bits 64 (specs.modulo i (2 ^ 64)) self.old }
+    {
+        self.inner.write_isize(i);
+    }
+
+    /// The fast hash of all that was written, through one more folded multiply.
+    #[inline(always)]
+    pub fn finish(&self) -> u64
+        ensures { result ≡ specs.finish_quality self.now }
+    {
+        folded_multiply(self.inner.finish(), ARBITRARY0)
+    }
+}
+
+/// The same methods, for code that takes any hasher. `prove!` states what each one does, so a wrong one doesn't build.
+/// Callers don't see that.
+impl<'a> Hasher for FoldHasher<'a> {
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        let hash = FoldHasher::finish(self);
+        prove! { hash ≡ specs.finish_quality self.now };
+        hash
+    }
+
+    #[inline(always)]
+    fn write(&mut self, bytes: &[u8]) {
+        FoldHasher::write(self, bytes);
+        let parts = (self.inner.accumulator, self.inner.sponge, self.inner.sponge_len);
+        prove! { parts ≡ specs.parts (specs.write bytes.now args.self.old) };
+    }
+
+    #[inline(always)]
+    fn write_u8(&mut self, i: u8) {
+        FoldHasher::write_u8(self, i);
+        let parts = (self.inner.accumulator, self.inner.sponge, self.inner.sponge_len);
+        prove! { parts ≡ specs.parts (specs.write_bits 8 i args.self.old) };
+    }
+
+    #[inline(always)]
+    fn write_u16(&mut self, i: u16) {
+        FoldHasher::write_u16(self, i);
+        let parts = (self.inner.accumulator, self.inner.sponge, self.inner.sponge_len);
+        prove! { parts ≡ specs.parts (specs.write_bits 16 i args.self.old) };
+    }
+
+    #[inline(always)]
+    fn write_u32(&mut self, i: u32) {
+        FoldHasher::write_u32(self, i);
+        let parts = (self.inner.accumulator, self.inner.sponge, self.inner.sponge_len);
+        prove! { parts ≡ specs.parts (specs.write_bits 32 i args.self.old) };
+    }
+
+    #[inline(always)]
+    fn write_u64(&mut self, i: u64) {
+        FoldHasher::write_u64(self, i);
+        let parts = (self.inner.accumulator, self.inner.sponge, self.inner.sponge_len);
+        prove! { parts ≡ specs.parts (specs.write_bits 64 i args.self.old) };
+    }
+
+    #[inline(always)]
+    fn write_u128(&mut self, i: u128) {
+        FoldHasher::write_u128(self, i);
+        let parts = (self.inner.accumulator, self.inner.sponge, self.inner.sponge_len);
+        prove! { parts ≡ specs.parts (specs.write_wide i args.self.old) };
+    }
+
+    #[inline(always)]
+    fn write_usize(&mut self, i: usize) {
+        FoldHasher::write_usize(self, i);
+        let parts = (self.inner.accumulator, self.inner.sponge, self.inner.sponge_len);
+        prove! { parts ≡ specs.parts (specs.write_bits 64 i args.self.old) };
+    }
+
+    #[inline(always)]
+    fn write_i8(&mut self, i: i8) {
+        FoldHasher::write_i8(self, i);
+        let parts = (self.inner.accumulator, self.inner.sponge, self.inner.sponge_len);
+        prove! { parts ≡ specs.parts (specs.write_bits 8 (specs.modulo i (2 ^ 8)) args.self.old) };
+    }
+
+    #[inline(always)]
+    fn write_i16(&mut self, i: i16) {
+        FoldHasher::write_i16(self, i);
+        let parts = (self.inner.accumulator, self.inner.sponge, self.inner.sponge_len);
+        prove! { parts ≡ specs.parts (specs.write_bits 16 (specs.modulo i (2 ^ 16)) args.self.old) };
+    }
+
+    #[inline(always)]
+    fn write_i32(&mut self, i: i32) {
+        FoldHasher::write_i32(self, i);
+        let parts = (self.inner.accumulator, self.inner.sponge, self.inner.sponge_len);
+        prove! { parts ≡ specs.parts (specs.write_bits 32 (specs.modulo i (2 ^ 32)) args.self.old) };
+    }
+
+    #[inline(always)]
+    fn write_i64(&mut self, i: i64) {
+        FoldHasher::write_i64(self, i);
+        let parts = (self.inner.accumulator, self.inner.sponge, self.inner.sponge_len);
+        prove! { parts ≡ specs.parts (specs.write_bits 64 (specs.modulo i (2 ^ 64)) args.self.old) };
+    }
+
+    #[inline(always)]
+    fn write_i128(&mut self, i: i128) {
+        FoldHasher::write_i128(self, i);
+        let parts = (self.inner.accumulator, self.inner.sponge, self.inner.sponge_len);
+        prove! { parts ≡ specs.parts (specs.write_wide (specs.modulo i (2 ^ 128)) args.self.old) };
+    }
+
+    #[inline(always)]
+    fn write_isize(&mut self, i: isize) {
+        FoldHasher::write_isize(self, i);
+        let parts = (self.inner.accumulator, self.inner.sponge, self.inner.sponge_len);
+        prove! { parts ≡ specs.parts (specs.write_bits 64 (specs.modulo i (2 ^ 64)) args.self.old) };
+    }
+}
+
+/// Makes hashers that all start with the same seed, and share the fixed words. A contract sees the seed that a hasher
+/// starts with.
+#[derive(Clone, Drop)]
+pub struct FixedState {
+    inner: fast::FixedState,
+}
+
+impl Model for FixedState {
+    ghost Value = { ℕ };
+    ghost FixedState = { λ inner. inner };
+}
+
+impl FixedState {
+    /// The seed goes through a folded multiply before it is used as in `fast`. A seed of 0 is still the default.
+    #[inline(always)]
+    pub const fn with_seed(per_hasher_seed: u64) -> FixedState
+        ensures { result ≡ specs.quality_seed per_hasher_seed }
+    {
+        FixedState { inner: fast::FixedState::with_seed(folded_multiply(per_hasher_seed, ARBITRARY4)) }
+    }
+
+    #[inline(always)]
+    pub const fn default() -> FixedState
+        ensures { result ≡ specs.fast_seed 0 }
+    {
+        FixedState { inner: fast::FixedState::default() }
+    }
+
+    #[inline(always)]
+    pub fn build_hasher(&self) -> FoldHasher<'static>
+        ensures { result ≡ specs.new self.now specs.fixed_seeds }
+    {
+        FoldHasher { inner: self.inner.build_hasher() }
+    }
+}
+
+impl Default for FixedState {
+    ghost is_default = { λ it. it ≡ specs.fast_seed 0 };
+
+    #[inline(always)]
+    fn default() -> FixedState {
+        FixedState { inner: fast::FixedState::default() }
+    }
+}
+
+impl BuildHasher for FixedState {
+    type Hasher = FoldHasher<'static>;
+
+    #[inline(always)]
+    fn build_hasher(&self) -> FoldHasher<'static> {
+        let hasher = FixedState::build_hasher(self);
+        prove! { hasher ≡ specs.new self.now specs.fixed_seeds };
+        hasher
+    }
+}
+
+/// Makes hashers from a seed and shared words that the caller gives. A contract sees the seed that a hasher starts
+/// with, and the six shared words.
+///
+/// The crate's `random` and `default`, which take the seed from addresses and from the clock, aren't here.
+#[derive(Clone, Drop)]
+pub struct SeedableRandomState {
+    inner: fast::SeedableRandomState,
+}
+
+impl Model for SeedableRandomState {
+    ghost Value = { ℕ × List ℕ };
+    ghost SeedableRandomState = { λ inner. inner };
+}
+
+impl SeedableRandomState {
+    /// The same hashers as `FixedState::default()`.
+    #[inline(always)]
+    pub fn fixed() -> SeedableRandomState
+        ensures { result ≡ (specs.fast_seed 0, specs.fixed_seeds) }
+    {
+        SeedableRandomState { inner: fast::SeedableRandomState::fixed() }
+    }
+
+    #[inline(always)]
+    pub fn with_seed(per_hasher_seed: u64, shared_seed: &'static SharedSeed) -> SeedableRandomState
+        ensures { result ≡ (specs.quality_seed per_hasher_seed, shared_seed.now) }
+    {
+        SeedableRandomState {
+            inner: fast::SeedableRandomState::with_seed(folded_multiply(per_hasher_seed, ARBITRARY4), shared_seed),
+        }
+    }
+
+    #[inline(always)]
+    pub fn build_hasher(&self) -> FoldHasher<'static>
+        ensures { result ≡ specs.new self.now.0 self.now.1 }
+    {
+        FoldHasher { inner: self.inner.build_hasher() }
+    }
+}
+
+impl BuildHasher for SeedableRandomState {
+    type Hasher = FoldHasher<'static>;
+
+    #[inline(always)]
+    fn build_hasher(&self) -> FoldHasher<'static> {
+        let hasher = SeedableRandomState::build_hasher(self);
+        prove! { hasher ≡ specs.new self.now.0 self.now.1 };
+        hasher
+    }
+}
