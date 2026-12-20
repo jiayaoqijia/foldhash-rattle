@@ -417,7 +417,7 @@ No hash differs in the [tests](#tests). These things do:
 
 [`skills/foldhash-rattle`](skills/foldhash-rattle/SKILL.md) is a skill for Claude Code and other tools that read
 [Agent Skills](https://agentskills.io). It tells the model how to add the library to a project, what each function
-promises, and how to use that in a proof. In Claude Code, once the repository is on GitHub:
+promises, and how to use that in a proof. In Claude Code:
 
 ```
 /plugin marketplace add jiayaoqijia/foldhash-rattle
